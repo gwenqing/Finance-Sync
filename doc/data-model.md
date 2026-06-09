@@ -1,91 +1,91 @@
-# DynamoDB 数据模型设计
+# DynamoDB Data Model Design
 
-> Campfire ERP 财务数据查询服务 —— 业务查询表、文件元数据表、同步状态表的分离设计。
+> Campfire ERP financial data query service — separated design of the business query table, file metadata table, and sync state table.
 
 ---
 
-## 1. 设计思路：访问模式驱动建模
+## 1. Design Approach: Access-Pattern-Driven Modeling
 
-DynamoDB 不是关系型数据库，建模的第一步不是「实体有哪些字段」，而是**先列清楚要支持哪些查询**，再让表结构去贴合查询。
+DynamoDB is not a relational database. The first step in modeling is not "what fields does the entity have," but rather **first listing out exactly which queries need to be supported**, then making the table structure fit those queries.
 
-本练习当前**唯一的访问模式**是：
+The current **sole access pattern** of this exercise is:
 
-> **按 `supplier_id` 查询该供应商的所有发票。**
+> **Query all invoices of a supplier by `supplier_id`.**
 
-围绕这一条，**业务查询表内部**采用共置分区设计：把供应商和它的发票放进同一张业务表、同一个分区，让核心查询退化成「一次 `Query`、无 join、无 GSI」。
+Around this single pattern, **inside the business query table** a co-located partition design is used: place the supplier and its invoices into the same business table and the same partition, so the core query degenerates into "a single `Query`, no join, no GSI."
 
-但系统不是把所有东西都塞进业务表。物理表按职责拆成三张：
+But the system does not cram everything into the business table. The physical tables are split into three by responsibility:
 
-| 表 | 职责 |
+| Table | Responsibility |
 |----|------|
-| `CampfireFinance` | 供应商 / 发票查询摘要 |
-| `FileMetadata` | `file_id` 到 S3 bucket/key/hash/size 的映射 |
-| `SyncState` | 同步 cursor 与每次定时任务运行状态 |
+| `CampfireFinance` | Supplier / invoice query summary |
+| `FileMetadata` | Mapping from `file_id` to S3 bucket/key/hash/size |
+| `SyncState` | Sync cursor and run status of each scheduled task |
 
-> 「供应商 / 发票」这两个词与 Campfire 的真实数据语义并非一一对应，详见 [§2 与 Campfire 语义的对应](#2-与-campfire-语义的对应有意简化)。
+> The two terms "supplier / invoice" do not map one-to-one to Campfire's real data semantics; see [§2 Correspondence with Campfire Semantics](#2-correspondence-with-campfire-semantics-intentional-simplification).
 
 ---
 
-## 2. 与 Campfire 语义的对应（有意简化）
+## 2. Correspondence with Campfire Semantics (Intentional Simplification)
 
-题目用的是「供应商（suppliers）/ 发票（invoices）」这组词，但 Campfire ERP 实际上把这类数据分在**两条相互独立的业务线**上。建模前先把这层对应关系讲清楚，避免「supplier 查 invoice」被误解成对接了错误的接口。
+The problem statement uses the pair of terms "supplier (suppliers) / invoice (invoices)," but Campfire ERP actually splits this kind of data across **two mutually independent business lines**. Before modeling, let's make this correspondence clear, to avoid "supplier querying invoice" being misunderstood as integrating with the wrong API.
 
-### 2.1 Campfire 的两侧
+### 2.1 Campfire's Two Sides
 
-| 业务侧 | 主体 | 单据 | 列表接口 | 过滤参数 | 含义 |
+| Business side | Subject | Document | List API | Filter param | Meaning |
 |--------|------|------|----------|----------|------|
-| **AP 应付** | `vendor`（供应商） | `bill`（应付账单 / 供应商账单） | `GET /coa/api/v1/bill/` | `vendor` | 公司**欠供应商**的钱 |
-| **AR 应收** | `customer`（客户） | `invoice`（客户发票） | `GET /coa/api/v1/invoice/` | `client` | **客户欠公司**的钱 |
+| **AP (Accounts Payable)** | `vendor` (supplier) | `bill` (accounts payable bill / supplier bill) | `GET /coa/api/v1/bill/` | `vendor` | Money the company **owes the supplier** |
+| **AR (Accounts Receivable)** | `customer` (customer) | `invoice` (customer invoice) | `GET /coa/api/v1/invoice/` | `client` | Money the **customer owes the company** |
 
-关键区分：在 Campfire 里，`invoice` 是**开给客户**的应收发票，挂在 `customer` 下、用 `client` 过滤；而「**某个供应商的单据**」其实是 `bill`，挂在 `vendor` 下、用 `vendor` 过滤。
+Key distinction: in Campfire, `invoice` is a receivable invoice **issued to a customer**, hangs under `customer`, and is filtered by `client`; whereas "**the documents of a particular supplier**" are actually `bill`, hang under `vendor`, and are filtered by `vendor`.
 
-### 2.2 题目「按 supplier_id 查发票」对应哪一侧
+### 2.2 Which Side Does the Problem's "Query Invoices by supplier_id" Correspond To
 
-按字面语义——**供应商**名下的**单据**——最贴近的是 **AP 应付侧的 `vendor → bill`**，而不是 `invoice`。也就是说，若要严格对齐 Campfire，本服务的实体更应命名为 `vendor` + `bill`，数据源接 `GET /coa/api/v1/bill/?vendor=<id>`。
+By literal semantics — the **documents** under a **supplier** — the closest match is **the AP-side `vendor → bill`**, not `invoice`. That is to say, if we were to strictly align with Campfire, this service's entities should rather be named `vendor` + `bill`, with the data source connecting to `GET /coa/api/v1/bill/?vendor=<id>`.
 
-### 2.3 为什么仍保留抽象的 `supplier` + `invoice` 命名
+### 2.3 Why the Abstract `supplier` + `invoice` Naming Is Still Kept
 
-1. **贴合题面**：题目交付要求明确写「供应商（suppliers）/ 发票（invoices）」，保留这组词让交付物和题目直接对得上。
-2. **不真接 Campfire**：本练习用 seed / mock 数据，聚焦的是**建模 + 部署链路 + 同步骨架**，而非真实字段对齐。实体名是 `supplier/invoice` 还是 `vendor/bill`，对业务表主键设计、查询方式、同步流程**毫无影响**。
-3. **可无侵入替换**：真实接入时，差异完全被**同步层的 fetcher 吸收**（见 §6 与 `src/sync-erp/fetcher.ts`）——只需把 `GET /coa/api/v1/bill/` 的响应字段映射成业务表的 `INVOICE#` item，主键、查询、对外 DTO 一律不动。
+1. **Matches the problem statement**: the delivery requirements explicitly write "supplier (suppliers) / invoice (invoices)," so keeping this pair of terms lets the deliverable map directly to the problem statement.
+2. **Not really connecting to Campfire**: this exercise uses seed / mock data, focusing on **modeling + deployment pipeline + sync skeleton**, rather than real field alignment. Whether the entity names are `supplier/invoice` or `vendor/bill` has **no impact whatsoever** on the business table primary key design, query method, or sync flow.
+3. **Non-invasive replacement possible**: in a real integration, the difference is fully **absorbed by the fetcher in the sync layer** (see §6 and `src/sync-erp/fetcher.ts`) — you only need to map the response fields of `GET /coa/api/v1/bill/` into the business table's `INVOICE#` item; the primary key, query, and outward DTO all stay unchanged.
 
-### 2.4 真实接入时的字段映射（参考）
+### 2.4 Field Mapping for Real Integration (Reference)
 
-以 AP 应付侧为例，`bill` → 本表发票 item 的对应关系大致是：
+Taking the AP side as an example, the correspondence of `bill` → this table's invoice item is roughly:
 
-| 本表字段 | Campfire `bill` 字段 | 说明 |
+| This table's field | Campfire `bill` field | Notes |
 |----------|----------------------|------|
-| `supplier_id` | `vendor` | 供应商 ID |
-| `invoice_id` | `id` | 同时建议保留 `bill_number` |
-| `amount` | `total_amount` | 多币种另存 `currency` / `exchange_rate` |
+| `supplier_id` | `vendor` | Supplier ID |
+| `invoice_id` | `id` | Also recommend keeping `bill_number` |
+| `amount` | `total_amount` | For multi-currency, also store `currency` / `exchange_rate` |
 | `currency` | `currency` | |
-| `issue_date` | `bill_date` | 用于 SK 的零填充日期前缀 |
-| `status` | `status` / `payment_status` | 如 `partially_paid` |
+| `issue_date` | `bill_date` | Used for the zero-padded date prefix of the SK |
+| `status` | `status` / `payment_status` | e.g. `partially_paid` |
 
-> 完整字段清单见 `doc/compfire_erp_finance_api_mapping.md` §6（Bill）与 §5（Vendor）。
+> For the complete field list, see `doc/compfire_erp_finance_api_mapping.md` §6 (Bill) and §5 (Vendor).
 
 ---
 
-## 3. 表结构（实体与主键）
+## 3. Table Structure (Entities and Primary Keys)
 
-### 3.1 CampfireFinance：业务查询表
+### 3.1 CampfireFinance: Business Query Table
 
-**表名**：`<stack>-CampfireFinance`
+**Table name**: `<stack>-CampfireFinance`
 
-**主键**：复合主键 `PK`（分区键）+ `SK`（排序键），均为 `String`。
+**Primary key**: composite primary key `PK` (partition key) + `SK` (sort key), both `String`.
 
-**计费模式**：`PAY_PER_REQUEST`（按需）—— 契合 Free Tier，零容量规划、零运维。
+**Billing mode**: `PAY_PER_REQUEST` (on-demand) — fits the Free Tier, zero capacity planning, zero ops.
 
-### 主键约定
+### Primary Key Conventions
 
-| 实体 | PK | SK |
+| Entity | PK | SK |
 |------|----|----|
-| 供应商 | `SUPPLIER#<supplier_id>` | `METADATA` |
-| 发票 | `SUPPLIER#<supplier_id>` | `INVOICE#<issue_date>#<invoice_id>` |
+| Supplier | `SUPPLIER#<supplier_id>` | `METADATA` |
+| Invoice | `SUPPLIER#<supplier_id>` | `INVOICE#<issue_date>#<invoice_id>` |
 
-**关键点**：供应商元数据和它的所有发票**共用同一个 PK**，因此天然聚合在同一个分区里，一次主键 `Query` 即可命中（查询接口对该 `Query` 做服务端分页，见 §4）。
+**Key point**: the supplier metadata and all its invoices **share the same PK**, so they are naturally aggregated in the same partition, and a single primary-key `Query` can hit them all (the query API does server-side pagination on this `Query`, see §4).
 
-### 供应商 item 示例
+### Supplier item example
 
 ```
 PK            = "SUPPLIER#SUP001"
@@ -98,7 +98,7 @@ phone         = "+1-555-0100"
 tax_id        = "US-123456789"
 ```
 
-### 发票 item 示例
+### Invoice item example
 
 ```
 PK            = "SUPPLIER#SUP001"
@@ -106,7 +106,7 @@ SK            = "INVOICE#2026-06-08#INV001"
 entity_type   = "INVOICE"
 supplier_id   = "SUP001"
 invoice_id    = "INV001"
-amount        = "1234.56"        # 以 String 存储，保精度（详见 §5）
+amount        = "1234.56"        # Stored as String, preserves precision (see §5)
 currency      = "USD"
 issue_date    = "2026-06-08"
 status        = "PAID"
@@ -114,12 +114,12 @@ last_modified_at = "2026-06-08T10:00:00Z"
 raw_file_id   = "raw_20260609T055723495Z_invoices_0001"
 ```
 
-> `entity_type` 字段不参与主键，但能让人和程序一眼区分 item 类型，也方便未来按类型做投影或过滤。
+> The `entity_type` field does not participate in the primary key, but it lets humans and programs distinguish item types at a glance, and also makes it convenient to do projection or filtering by type in the future.
 
-### 3.2 FileMetadata：文件元数据表
+### 3.2 FileMetadata: File Metadata Table
 
-业务 item 不直接保存 S3 bucket/key，只保存 `raw_file_id`。真实路径、hash、大小、content-type
-等归 file 模块统一管理：
+The business item does not directly store the S3 bucket/key; it only stores `raw_file_id`. The real path, hash, size, content-type,
+etc. are managed uniformly by the file module:
 
 ```
 file_id        = "raw_20260609T055723495Z_invoices_0001"
@@ -136,25 +136,25 @@ sync_run_id    = "20260609T055723495Z"
 created_at     = "2026-06-09T05:57:23.495Z"
 ```
 
-访问原文时走 file service：
+To access the raw content, go through the file service:
 
 ```
 file_id → FileMetadata → S3 bucket/key → presigned URL
 ```
 
-这样业务表、前端和 API 都只认 `file_id`，不会泄漏物理存储路径。
+This way the business table, frontend, and API all only recognize `file_id`, and the physical storage path is not leaked.
 
-### 3.3 SyncState：同步状态表
+### 3.3 SyncState: Sync State Table
 
-同步状态表用 `sync_key` 作为分区键。三类记录：
+The sync state table uses `sync_key` as the partition key. Three kinds of records:
 
-| 用途 | sync_key |
+| Purpose | sync_key |
 |------|----------|
-| 同步游标 | `CURSOR#<entity>` |
-| 同步运行 | `RUN#<sync_run_id>` |
-| page 投影状态 | `RUN#<sync_run_id>#PAGE#<entity>#<page_no>` |
+| Sync cursor | `CURSOR#<entity>` |
+| Sync run | `RUN#<sync_run_id>` |
+| Page projection status | `RUN#<sync_run_id>#PAGE#<entity>#<page_no>` |
 
-游标 item：
+Cursor item:
 
 ```
 sync_key                 = "CURSOR#INVOICE"
@@ -164,7 +164,7 @@ last_successful_sync_at  = "2026-06-09T00:00:00.000Z"
 updated_at               = "2026-06-09T00:00:00.000Z"
 ```
 
-每次 EventBridge 触发同步都会有一条运行状态记录，便于不进 CloudWatch 也能看任务结果：
+Every EventBridge-triggered sync has a run status record, making it easy to see task results without going into CloudWatch:
 
 ```
 sync_key            = "RUN#20260609T055723495Z"
@@ -173,22 +173,22 @@ sync_run_id         = "20260609T055723495Z"
 status              = "QUEUED"         # RUNNING / QUEUED / SUCCESS / PARTIAL_FAILED / FAILED
 cursor_from         = "2026-06-08T10:00:00Z"
 cursor_to           = "2026-06-09T05:57:23.495Z"
-candidate_cursor    = "2026-06-09T05:57:23.495Z"  # 入队路径暂存的候选游标，待全部 PROJECTED 后才提升为 CURSOR#
-cursor_promoted     = false            # 候选游标是否已提升为真正的 CURSOR#（保证只提升一次，幂等）
-projected_pages     = 0                # 已投影成功的 page 数（由 ProjectRaw 累加）
-failed_pages        = 0                # 投影失败的 page 数
+candidate_cursor    = "2026-06-09T05:57:23.495Z"  # Candidate cursor staged on the enqueue path, promoted to CURSOR# only after all are PROJECTED
+cursor_promoted     = false            # Whether the candidate cursor has been promoted to the real CURSOR# (guarantees promotion happens exactly once, idempotent)
+projected_pages     = 0                # Number of pages successfully projected (accumulated by ProjectRaw)
+failed_pages        = 0                # Number of pages that failed projection
 raw_files_archived  = 6
 pages_queued        = 6
 started_at          = "2026-06-09T05:57:23.495Z"
 finished_at         = "2026-06-09T05:57:23.500Z"
 ```
 
-状态流转：`RUNNING`（开始）→ `QUEUED`（page 全部入队，候选游标待定）→ 随 ProjectRaw 投影进展，
-全部 page `PROJECTED` 时升 `PROJECTED` 并提升候选游标为 `CURSOR#`；任一 page 耗尽重试进 DLQ
-则停在 `PARTIAL_FAILED`，游标原地不动，下轮安全重拉。Ingest 自身异常则写 `status="FAILED"`，
-并带 `error_type` / `error_message`。无 page 入队的内联路径直接 `SUCCESS` 并即时推进游标。
+Status transitions: `RUNNING` (start) → `QUEUED` (all pages enqueued, candidate cursor pending) → as ProjectRaw projection progresses,
+when all pages are `PROJECTED` it rises to `PROJECTED` and promotes the candidate cursor to `CURSOR#`; if any page exhausts retries and goes to the DLQ
+it stops at `PARTIAL_FAILED`, the cursor stays in place, and the next round safely re-pulls. If Ingest itself errors, it writes `status="FAILED"`,
+along with `error_type` / `error_message`. The inline path with no pages enqueued goes directly to `SUCCESS` and immediately advances the cursor.
 
-page 投影状态示例：
+Page projection status example:
 
 ```
 sync_key       = "RUN#20260609T055723495Z#PAGE#invoices#1"
@@ -204,10 +204,10 @@ projected_at   = "2026-06-09T05:57:24.000Z"
 
 ---
 
-## 4. 核心查询如何落地
+## 4. How the Core Query Lands
 
 ```ts
-// 伪代码，实际见 src/get-invoices/repository.ts
+// Pseudocode; for the actual implementation see src/get-invoices/repository.ts
 new QueryCommand({
   TableName,
   KeyConditionExpression: "PK = :pk AND begins_with(SK, :skPrefix)",
@@ -215,141 +215,141 @@ new QueryCommand({
     ":pk": `SUPPLIER#${supplierId}`,
     ":skPrefix": "INVOICE#",
   },
-  Limit: limit,                       // 单页大小（API 的 limit，默认 25、上限 100）
-  ExclusiveStartKey: exclusiveStartKey, // 续页起点（解码自 API 的不透明 cursor）
+  Limit: limit,                       // Page size (the API's limit, default 25, max 100)
+  ExclusiveStartKey: exclusiveStartKey, // Continuation start point (decoded from the API's opaque cursor)
 });
 ```
 
-- `PK = "SUPPLIER#<supplier_id>"` 锁定该供应商的分区。
-- `begins_with(SK, "INVOICE#")` 过滤掉 `METADATA` 行，只取发票。
-- 整个查询走**主键**，是 DynamoDB 最高效的读取方式，**不触发 Scan、不需要 GSI**。
+- `PK = "SUPPLIER#<supplier_id>"` locks the supplier's partition.
+- `begins_with(SK, "INVOICE#")` filters out the `METADATA` row, taking only invoices.
+- The entire query goes through the **primary key**, which is DynamoDB's most efficient read method, **triggering no Scan and requiring no GSI**.
 
-### 服务端分页（Limit + ExclusiveStartKey）
+### Server-Side Pagination (Limit + ExclusiveStartKey)
 
-查询接口做的是**真正的服务端分页**，而非「取全后内存切片」：
+The query API does **real server-side pagination**, not "fetch all then slice in memory":
 
-- `begins_with(SK, "INVOICE#")` 是 **key condition**（不是 filter expression），所以 DynamoDB 的
-  `Limit` 直接作用在发票行上——单页恰好返回 `limit` 条发票，不会出现「被 `METADATA` 行占额度、
-  本页凑不满」的问题。
-- `LastEvaluatedKey`（即下一页的 `ExclusiveStartKey`）由服务层用 **base64url 编码 JSON** 包成
-  **不透明 cursor** 返回给调用方（响应字段 `next_cursor`）。调用方原样回传即可续页，无需也不应
-  依赖其内部是 DynamoDB 主键这一形状。到末页时 `next_cursor=null`。
-- 这样单供应商发票数到千级时，Lambda 也只把**一页**读进内存，不会一次性把整个分区拉回来。
-  服务端不预先统计总数，响应里的 `count` 是**本页**条数。
+- `begins_with(SK, "INVOICE#")` is a **key condition** (not a filter expression), so DynamoDB's
+  `Limit` acts directly on the invoice rows — a single page returns exactly `limit` invoices, avoiding the issue of "the `METADATA` row eating into the quota,
+  leaving the page short."
+- `LastEvaluatedKey` (i.e. the next page's `ExclusiveStartKey`) is wrapped by the service layer into an
+  **opaque cursor** using **base64url-encoded JSON** and returned to the caller (response field `next_cursor`). The caller simply passes it back as-is to continue; it need not, and should not,
+  rely on its internal shape being a DynamoDB primary key. At the last page, `next_cursor=null`.
+- This way, when a single supplier's invoice count reaches the thousands, Lambda only reads **one page** into memory, instead of pulling the whole partition back at once.
+  The server does not pre-count the total; the `count` in the response is the count of **this page**.
 
-### 为什么把 `issue_date` 放进 SK
+### Why Put `issue_date` Into the SK
 
-SK 形如 `INVOICE#<issue_date>#<invoice_id>`，带来三个好处：
+The SK is shaped like `INVOICE#<issue_date>#<invoice_id>`, which brings three benefits:
 
-1. **结果天然按日期有序**：DynamoDB 在分区内按 SK 字典序存储，发票自动按开票日期排列。
-2. **未来支持日期范围查询零改造**：`begins_with(SK, "INVOICE#2026-06")` 即可取某月发票，无需新建索引。
-3. **排序方向可控**：`Query` 默认升序（最早在前）；演示「最新发票在前」时传 `ScanIndexForward=False` 即可。
+1. **Results are naturally ordered by date**: DynamoDB stores items within a partition in lexicographic SK order, so invoices are automatically arranged by issue date.
+2. **Future date-range queries need zero changes**: `begins_with(SK, "INVOICE#2026-06")` retrieves a month's invoices, with no new index needed.
+3. **Sort direction is controllable**: `Query` defaults to ascending (earliest first); to demonstrate "latest invoice first," just pass `ScanIndexForward=False`.
 
-> **格式约定（重要）**：`issue_date` 必须是**零填充的 ISO `YYYY-MM-DD`**。字典序排序依赖固定宽度——`2026-06-08` 能正确排在 `2026-12-01` 之前，而 `2026-6-8` 这种非零填充写法会破坏排序。seed 数据与写入路径都必须遵守这一格式。
-
----
-
-## 5. 金额（amount）存储策略
-
-财务金额对精度敏感，绝不能用二进制浮点近似。本项目（Node.js + TypeScript）的策略是：
-
-```
-DynamoDB 中以 String 存储  →  DocumentClient 原样读出为 string  →  对外原样输出 string
-```
-
-- **为什么用 String 而非 Number**：JavaScript 只有 IEEE-754 双精度 `number`，没有 Python `Decimal` 那样的精度安全类型。`@aws-sdk/lib-dynamodb` 的 DocumentClient 默认把 DynamoDB Number 解码成 JS `number`，大额或多位小数会丢精度（经典 `0.1 + 0.2`）。把 amount 以 **String 属性**存储，从入库到出库全程不经过 `number`，零精度损失。
-- **存取一致**：seed 脚本与同步 Lambda 写入时 amount 都按字符串落表，查询 Lambda 读出即字符串，转换层（serializers）只做兜底——若历史数据混入 number 也转成 string，不把误差泄露给调用方。
-- **代价（有意取舍）**：API 返回的 `amount` 是字符串（如 `"1234.56"`），调用方若要数值运算需自行 `parseFloat` 或用 decimal 库解析。这是「精度优先」的自觉选择。
-- **若未来要在 DynamoDB 侧做金额聚合/比较**：String 无法直接参与数值条件。届时可改用 `wrapNumbers` 选项把 Number 读成可控的字符串包装类型，或在应用层用 decimal 库聚合——但当前唯一访问模式只是「取出展示」，String 最简且最安全。
+> **Format convention (important)**: `issue_date` must be **zero-padded ISO `YYYY-MM-DD`**. Lexicographic ordering depends on fixed width — `2026-06-08` correctly sorts before `2026-12-01`, whereas a non-zero-padded form like `2026-6-8` breaks the ordering. Both the seed data and the write path must follow this format.
 
 ---
 
-## 6. ERP 增量同步：游标建模与写入路径
+## 5. Amount Storage Strategy
 
-seed 脚本只是「一次性灌底数据」。真实场景里，数据要**持续从 Campfire ERP 增量入库**——
-这条路径拆成两段：Ingest Lambda 负责把 ERP 原文可靠落地并投递 SQS，ProjectRaw Lambda
-负责从 S3 原文投影出查询模型。业务摘要写 `CampfireFinance`，文件元数据写 `FileMetadata`，
-游标和运行状态写 `SyncState`。
-
-### 同步写入路径（与查询共用 item 结构）
+Financial amounts are precision-sensitive and must never be approximated with binary floating point. This project's (Node.js + TypeScript) strategy is:
 
 ```
-EventBridge(定时) → Ingest Lambda
-  1. 从 SyncState 读游标 (sync_key=CURSOR#INVOICE)，首次为空表示全量
-  2. 向 SyncState 写 RUN#<run_id> 状态为 RUNNING
-  3. 按 last_modified_at__gte=<游标> 翻页拉取 ERP 活跃记录
-  4. 每个 ERP page 原文先归档到 S3，并写 FileMetadata
-  5. 投递 SQS 消息：{ sync_run_id, entity, page_no, raw_file_id }
-  6. raw page 全部归档并入队后，把候选游标(cursor_to)记在 RUN#<run_id> 上、状态写 QUEUED
-     —— 注意此刻【不】推进 CURSOR#，投影尚未发生
+Stored as String in DynamoDB  →  DocumentClient reads it back as-is as a string  →  output as-is as a string
+```
+
+- **Why String instead of Number**: JavaScript only has IEEE-754 double-precision `number`, with no precision-safe type like Python's `Decimal`. The DocumentClient of `@aws-sdk/lib-dynamodb` by default decodes DynamoDB Number into JS `number`, and large amounts or many decimal places lose precision (the classic `0.1 + 0.2`). Storing amount as a **String attribute** means it never passes through `number` from ingestion to output, with zero precision loss.
+- **Consistent read/write**: when the seed script and the sync Lambda write, amount is stored as a string in the table; the query Lambda reads it back as a string, and the transformation layer (serializers) only does fallback — if historical data mixed in a number, it is also converted to string, so errors are not leaked to the caller.
+- **Cost (intentional tradeoff)**: the `amount` returned by the API is a string (e.g. `"1234.56"`); if the caller needs numeric computation, it must parse with `parseFloat` or a decimal library itself. This is a conscious "precision-first" choice.
+- **If in the future you want to do amount aggregation/comparison on the DynamoDB side**: String cannot directly participate in numeric conditions. At that point you could switch to the `wrapNumbers` option to read Number as a controllable string-wrapper type, or aggregate with a decimal library at the application layer — but the current sole access pattern is just "retrieve and display," for which String is simplest and safest.
+
+---
+
+## 6. ERP Incremental Sync: Cursor Modeling and Write Path
+
+The seed script just "loads base data once." In a real scenario, data must be **continuously ingested incrementally from Campfire ERP** —
+this path is split into two segments: the Ingest Lambda is responsible for reliably landing the ERP raw content and delivering to SQS, and the ProjectRaw Lambda
+is responsible for projecting the query model from the S3 raw content. The business summary is written to `CampfireFinance`, the file metadata to `FileMetadata`,
+and the cursor and run status to `SyncState`.
+
+### Sync Write Path (Shares Item Structure with the Query)
+
+```
+EventBridge(scheduled) → Ingest Lambda
+  1. Read the cursor from SyncState (sync_key=CURSOR#INVOICE); empty on first run means full pull
+  2. Write RUN#<run_id> to SyncState with status RUNNING
+  3. Paginate-pull ERP active records by last_modified_at__gte=<cursor>
+  4. Archive each ERP page's raw content to S3 first, and write FileMetadata
+  5. Deliver SQS message: { sync_run_id, entity, page_no, raw_file_id }
+  6. After all raw pages are archived and enqueued, record the candidate cursor (cursor_to) on RUN#<run_id> and write status QUEUED
+     —— note that at this moment CURSOR# is [NOT] advanced, projection has not happened yet
 
 SQS → ProjectRaw Lambda
-  7. 按 raw_file_id 读取 FileMetadata，再从 S3 读取原文 page
-  8. 映射并幂等 upsert 到 CampfireFinance（带 last_modified_at 版本守卫），只带 raw_file_id
-  9. include_deleted page 写 tombstone（is_deleted=true + deleted_at + last_modified_at）
- 10. 为每个 page 写 PROJECTED / FAILED 状态，失败交给 SQS 重试 / DLQ
- 11. 该 run 全部 page PROJECTED（零失败）后，才把候选游标提升为 CURSOR#INVOICE
+  7. Read FileMetadata by raw_file_id, then read the raw page from S3
+  8. Map and idempotently upsert into CampfireFinance (with last_modified_at version guard), carrying only raw_file_id
+  9. include_deleted pages write tombstones (is_deleted=true + deleted_at + last_modified_at)
+ 10. Write PROJECTED / FAILED status for each page; on failure hand it to SQS retry / DLQ
+ 11. Only after all pages of the run are PROJECTED (zero failures) is the candidate cursor promoted to CURSOR#INVOICE
 ```
 
-关键取舍：
+Key tradeoffs:
 
-- **原文先归档，异步投影**：S3 raw 是已摄入 ERP payload 的事实源；`CampfireFinance` 是查询投影。
-- **按 page 重试**：映射失败只影响单个 raw page，SQS 可重试并最终进入 DLQ，不需要整轮重新拉 ERP。
-- **幂等 + 版本守卫**：ProjectRaw 用 `PutItem` 按主键覆盖，且加 `ConditionExpression`——
-  仅当传入记录的 `last_modified_at >= 表中已存值`（或该 item 尚不存在）才允许覆盖。
-  这解决一个真实隐患：active 投影与 deleted 投影走【同一条 standard SQS 队列】，
-  standard SQS 不保证投递顺序，一条「旧的活跃 upsert」可能晚于「tombstone」到达，
-  无守卫时会把已删除发票覆盖**复活**。有了版本守卫，过期写入被
-  `ConditionalCheckFailedException` 拒为 no-op，投影与 SQS 顺序无关、可任意重放。
-- **游标推进边界（关键，避免丢数据）**：cursor【不】在「入队那一刻」推进。若入队即推进，
-  而某个 page 投影耗尽 SQS 重试进了 DLQ，cursor 已越过这些记录、下轮又不回源 ERP，数据就永久漏了。
-  正确做法：入队后只把候选游标记在 `RUN#` 上（状态 QUEUED），待该 run **全部 page 都 PROJECTED**
-  才把候选游标提升为 `CURSOR#`；任一 page 进 DLQ → run 停在 `PARTIAL_FAILED`，cursor 原地不动，
-  下轮从 ERP 安全重拉。重拉安全的前提正是上一条的版本守卫（重复/乱序投影结果一致）。
-  `CURSOR#` 自身的写入也是前向单调的（`ConditionExpression` 拒绝回退），防并发 run 把游标改小。
-- **删除是软删**：写 tombstone 而非物理删，保留审计痕迹。注意 Campfire 的 `include_deleted=true`
-  通常只回极少字段（`id`/`deleted_at`/...），不含 `supplier_id`/`issue_date`，而定位本表
-  `INVOICE#` 的 SK 又恰需这两者——这是真实缺口，生产实现需靠 GSI（按 `invoice_id` 反查，见 §7）
-  或维护 `id→SK` 映射补齐。本练习的 mock 在快照里直接带上这两个字段，把缺口讲清而非掩盖。
+- **Archive raw first, project asynchronously**: S3 raw is the source of truth for the already-ingested ERP payload; `CampfireFinance` is the query projection.
+- **Retry per page**: a mapping failure only affects a single raw page; SQS can retry and eventually move it to the DLQ, with no need to re-pull the whole round from ERP.
+- **Idempotency + version guard**: ProjectRaw uses `PutItem` to overwrite by primary key, plus a `ConditionExpression` —
+  overwrite is only allowed when the incoming record's `last_modified_at >= the existing value in the table` (or the item does not yet exist).
+  This resolves a real hazard: active projection and deleted projection go through 【the same standard SQS queue】,
+  standard SQS does not guarantee delivery order, and an "old active upsert" may arrive later than a "tombstone";
+  without a guard it would overwrite the already-deleted invoice and **resurrect** it. With the version guard, a stale write is rejected as a no-op by
+  `ConditionalCheckFailedException`, so projection is order-independent of SQS and can be replayed arbitrarily.
+- **Cursor advancement boundary (critical, avoids data loss)**: the cursor is 【NOT】 advanced "at the moment of enqueue." If it advanced upon enqueue,
+  and some page exhausts SQS retries and goes to the DLQ, the cursor would have moved past those records, and the next round would not go back to the ERP source — the data would be permanently lost.
+  Correct approach: after enqueue, only record the candidate cursor on `RUN#` (status QUEUED); only after **all pages of the run are PROJECTED**
+  is the candidate cursor promoted to `CURSOR#`; if any page goes to the DLQ → the run stops at `PARTIAL_FAILED`, the cursor stays in place,
+  and the next round safely re-pulls from ERP. The premise that re-pulling is safe is exactly the version guard above (duplicate/out-of-order projections yield consistent results).
+  The write to `CURSOR#` itself is also forward-monotonic (the `ConditionExpression` rejects regression), preventing a concurrent run from shrinking the cursor.
+- **Deletion is soft delete**: write a tombstone rather than physically deleting, to retain an audit trail. Note that Campfire's `include_deleted=true`
+  typically returns only very few fields (`id`/`deleted_at`/...), without `supplier_id`/`issue_date`, while locating this table's
+  `INVOICE#` SK requires exactly those two — this is a real gap; a production implementation must rely on a GSI (reverse-lookup by `invoice_id`, see §7)
+  or maintain an `id→SK` mapping to fill it. This exercise's mock carries these two fields directly in the snapshot, making the gap clear rather than hiding it.
 
 ---
 
-## 7. GSI 决策
+## 7. GSI Decision
 
-### 当前：不需要 GSI
+### Currently: No GSI Needed
 
-当前唯一访问模式是「按 `supplier_id` 列出发票」。由于发票 item 与供应商**共置在同一分区**，该查询直接由**表主键**服务，**无需任何 GSI**。
+The current sole access pattern is "list invoices by `supplier_id`." Since the invoice items are **co-located in the same partition** as the supplier, this query is served directly by the **table's primary key**, **requiring no GSI**.
 
-加 GSI 会带来额外的写放大与成本，在没有第二种访问模式之前，加它是过度设计。**「不加 GSI」是有意的决策，不是遗漏。**
+Adding a GSI brings extra write amplification and cost; before a second access pattern appears, adding it is over-design. **"No GSI" is an intentional decision, not an omission.**
 
-### 未来扩展：何时加、怎么加
+### Future Extension: When to Add, How to Add
 
-| 新访问模式 | 方案 | 注意事项 |
+| New access pattern | Approach | Considerations |
 |-----------|------|---------|
-| 按 `invoice_id` 全局反查发票 | 加 GSI1：`GSI1PK = INVOICE#<invoice_id>`，投影所需属性 | 发票号需全局唯一；写入时多维护一组索引键 |
-| 按 `sync_run_id` 列出全部 raw files | FileMetadata 加 GSI：`sync_run_id` | 当前只需按 file_id GetItem，暂不加 |
-| 按日期范围做全局查询（跨供应商） | 加 GSI2：`GSI2PK = <分桶键>`，`GSI2SK = <issue_date>#<invoice_id>` | **热分区风险，见下** |
+| Global reverse-lookup of invoices by `invoice_id` | Add GSI1: `GSI1PK = INVOICE#<invoice_id>`, project the needed attributes | Invoice numbers must be globally unique; maintain an extra set of index keys on write |
+| List all raw files by `sync_run_id` | Add a GSI on FileMetadata: `sync_run_id` | Currently only GetItem by file_id is needed, so not added for now |
+| Global date-range query (across suppliers) | Add GSI2: `GSI2PK = <bucketing key>`, `GSI2SK = <issue_date>#<invoice_id>` | **Hot-partition risk, see below** |
 
-#### 全局日期查询的热分区警告
+#### Hot-Partition Warning for Global Date Queries
 
-最朴素的做法是 `GSI2PK = "INVOICE"`（单一常量），把所有发票塞进**同一个逻辑分区**。规模小没问题，但发票量上去后，这个分区会成为读写热点（经典 hot partition）。
+The most naive approach is `GSI2PK = "INVOICE"` (a single constant), cramming all invoices into **one logical partition**. Fine at small scale, but as invoice volume grows this partition becomes a read/write hotspot (classic hot partition).
 
-更稳的做法是**按时间分桶**，把负载摊开：
+A more robust approach is **time-bucketing** to spread the load:
 
 ```
-GSI2PK = "INVOICE#<YYYY-MM>"     # 按月分桶
+GSI2PK = "INVOICE#<YYYY-MM>"     # Bucket by month
 GSI2SK = "<issue_date>#<invoice_id>"
 ```
 
-查某月发票直接命中对应分区；跨月范围查询在应用层并发查多个桶再合并。分桶粒度（按月/按天/按供应商）取决于实际写入速率，这是上线前需要压测确认的点。
+Querying a month's invoices hits the corresponding partition directly; cross-month range queries query multiple buckets concurrently at the application layer and merge. The bucketing granularity (by month/day/supplier) depends on the actual write rate, which is a point to confirm via load testing before going live.
 
 ---
 
-## 8. 小结
+## 8. Summary
 
-- **业务表共置分区**：核心查询是一次主键 `Query`，无 join、无 GSI。
-- **SK 带零填充日期**：发票天然有序，且为未来的日期范围查询预留了零改造空间。
-- **amount 全程 String**：精度优先（JS 无 Decimal），存/出都用 string，消费方按需解析。
-- **同步状态独立**：`SyncState` 表记录 cursor 与每次定时任务的 RUNNING/SUCCESS/FAILED 状态。
-- **原文归档解耦**：业务 item 只存 `raw_file_id`，`FileMetadata` 表管理 S3 path、hash 与加签入口。
-- **GSI 留白**：当前不加是有意为之；未来扩展的索引方案与热分区取舍已在上面写清。
+- **Business-table co-located partition**: the core query is a single primary-key `Query`, no join, no GSI.
+- **SK with zero-padded date**: invoices are naturally ordered, and zero-change room is reserved for future date-range queries.
+- **amount as String throughout**: precision-first (JS has no Decimal), store/output both as string, consumers parse as needed.
+- **Sync state is independent**: the `SyncState` table records the cursor and the RUNNING/SUCCESS/FAILED status of each scheduled task.
+- **Raw archival decoupled**: the business item only stores `raw_file_id`, and the `FileMetadata` table manages the S3 path, hash, and signing entry point.
+- **GSI left blank**: not adding one currently is intentional; the index scheme and hot-partition tradeoffs for future extension are written out above.

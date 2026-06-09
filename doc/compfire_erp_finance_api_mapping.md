@@ -1,32 +1,32 @@
-# Campfire ERP 财务数据对接接口与字段说明
+# Campfire ERP Finance Data Integration Interfaces and Field Reference
 
-整理日期：2026-06-09
+Compiled date: 2026-06-09
 
-## 1. 结论
+## 1. Conclusion
 
-公司管理后台需要对接 Campfire ERP 的财务数据时，合同、发票、供应商、应付账单、收入确认、总账交易、银行账户等核心数据都可以通过 API 获取。
+When the company's admin backend needs to integrate Campfire ERP finance data, core data such as contracts, invoices, vendors, accounts payable bills, revenue recognition, general ledger transactions, and bank accounts can all be retrieved via the API.
 
-推荐优先对接这些读取接口：
+The recommended read interfaces to integrate first:
 
-| 业务数据 | 是否可获取 | 主要接口 | 用途 |
+| Business Data | Available | Main Interface | Purpose |
 |---|---:|---|---|
-| 合同 | 是 | `GET /rr/api/v1/contracts` | 获取合同列表、合同金额、MRR、客户、实体、部门、合同周期等 |
-| 合同详情 | 是 | `GET /rr/api/v1/contracts/{id}` | 获取单个合同详情 |
-| 合同里程碑 | 是 | `GET /rr/api/v1/contracts/{contract_id}/milestones` | 获取合同收入确认里程碑 |
-| 合同订阅 | 是 | `GET /rr/api/v1/contracts/{contract_id}/subscriptions` | 获取合同订阅计划 |
-| 合同用量收入 | 是 | `GET /rr/api/v1/contracts/{contract_id}/usage` | 获取用量计费/用量收入 |
-| 收入交易 | 是 | `GET /rr/api/v1/revenue-transactions` | 获取收入确认交易明细 |
-| 客户发票 | 是 | `GET /coa/api/v1/invoice/` | 获取应收发票列表、金额、状态、客户、合同、行项目 |
-| 发票详情 | 是 | `GET /coa/api/v1/invoice/{id}/` | 获取单张发票详情 |
-| 供应商/客户 | 是 | `GET /coa/api/vendor` | 获取 vendor/customer 主数据、联系人、地址、税务信息、付款条款 |
-| 供应商详情 | 是 | `GET /coa/api/vendor/{id}` | 获取单个供应商/客户详情 |
-| 应付账单 | 是 | `GET /coa/api/v1/bill/` | 获取 AP bill 列表，支持状态、供应商、实体、日期过滤 |
-| 应付账单详情 | 是 | `GET /coa/api/v1/bill/{id}/` | 获取 bill 明细、行项目、付款记录、附件、会计分录引用 |
-| 总账交易 | 是 | `GET /coa/api/transaction` | 获取 GL transaction log / chart transactions |
-| 财务报表 | 是 | Balance Sheet / Income Statement / Cash Flow / Trial Balance / General Ledger | 获取标准财务报表 |
-| 银行账户 | 是 | `GET /ca/api/account` | 获取银行账户、余额、银行识别信息 |
+| Contracts | Yes | `GET /rr/api/v1/contracts` | Retrieve contract list, contract amount, MRR, client, entity, department, contract period, etc. |
+| Contract Details | Yes | `GET /rr/api/v1/contracts/{id}` | Retrieve a single contract's details |
+| Contract Milestones | Yes | `GET /rr/api/v1/contracts/{contract_id}/milestones` | Retrieve contract revenue recognition milestones |
+| Contract Subscriptions | Yes | `GET /rr/api/v1/contracts/{contract_id}/subscriptions` | Retrieve contract subscription plans |
+| Contract Usage Revenue | Yes | `GET /rr/api/v1/contracts/{contract_id}/usage` | Retrieve usage-based billing / usage revenue |
+| Revenue Transactions | Yes | `GET /rr/api/v1/revenue-transactions` | Retrieve revenue recognition transaction details |
+| Customer Invoices | Yes | `GET /coa/api/v1/invoice/` | Retrieve AR invoice list, amount, status, client, contract, line items |
+| Invoice Details | Yes | `GET /coa/api/v1/invoice/{id}/` | Retrieve a single invoice's details |
+| Vendor/Customer | Yes | `GET /coa/api/vendor` | Retrieve vendor/customer master data, contacts, address, tax info, payment terms |
+| Vendor Details | Yes | `GET /coa/api/vendor/{id}` | Retrieve a single vendor/customer's details |
+| Accounts Payable Bills | Yes | `GET /coa/api/v1/bill/` | Retrieve AP bill list, supports filtering by status, vendor, entity, date |
+| Bill Details | Yes | `GET /coa/api/v1/bill/{id}/` | Retrieve bill details, line items, payment records, attachments, journal entry references |
+| General Ledger Transactions | Yes | `GET /coa/api/transaction` | Retrieve GL transaction log / chart transactions |
+| Financial Statements | Yes | Balance Sheet / Income Statement / Cash Flow / Trial Balance / General Ledger | Retrieve standard financial statements |
+| Bank Accounts | Yes | `GET /ca/api/account` | Retrieve bank accounts, balances, bank identification info |
 
-## 2. 通用规则
+## 2. General Rules
 
 ### 2.1 Base URL
 
@@ -34,757 +34,756 @@
 https://api.meetcampfire.com
 ```
 
-### 2.2 认证方式
+### 2.2 Authentication
 
-请求头使用 Token 认证：
+Use Token authentication in the request header:
 
 ```http
 Authorization: Token <api-key>
 ```
 
-### 2.3 分页
+### 2.3 Pagination
 
-大多数列表接口返回分页结构：
+Most list interfaces return a paginated structure:
 
-| 字段 | 类型 | 中文含义 |
+| Field | Type | Description |
 |---|---|---|
-| `count` | integer | 总记录数 |
-| `results` | array | 当前页数据列表 |
-| `next` | string/null | 下一页 URL |
-| `previous` | string/null | 上一页 URL |
+| `count` | integer | Total record count |
+| `results` | array | Current page data list |
+| `next` | string/null | Next page URL |
+| `previous` | string/null | Previous page URL |
 
-常用查询参数：
+Common query parameters:
 
-| 参数 | 中文含义 |
+| Parameter | Description |
 |---|---|
-| `limit` | 每页数量 |
-| `offset` | 从第几条开始返回 |
-| `sort` 或 `ordering` | 排序字段，部分接口使用 `sort`，部分接口可能使用 DRF 风格排序 |
-| `q` | 搜索关键字 |
+| `limit` | Number per page |
+| `offset` | Which record to start returning from |
+| `sort` or `ordering` | Sort field; some interfaces use `sort`, others may use DRF-style ordering |
+| `q` | Search keyword |
 
-### 2.4 增量同步与删除数据
+### 2.4 Incremental Sync and Deleted Data
 
-多个核心接口支持：
+Several core interfaces support:
 
-| 参数 | 中文含义 |
+| Parameter | Description |
 |---|---|
-| `last_modified_at__gte` | 获取修改时间大于等于指定时间的记录 |
-| `last_modified_at__lte` | 获取修改时间小于等于指定时间的记录 |
-| `include_deleted=true` | 只返回已删除记录 |
+| `last_modified_at__gte` | Retrieve records whose modification time is greater than or equal to the specified time |
+| `last_modified_at__lte` | Retrieve records whose modification time is less than or equal to the specified time |
+| `include_deleted=true` | Return only deleted records |
 
-注意：`include_deleted=true` 通常不是“包含已删除 + 未删除”，而是“只返回已删除”。已删除记录一般只包含 `id`、`is_deleted=true`、`deleted_at`、`last_modified_at` 等极少字段。
+Note: `include_deleted=true` usually does not mean "include deleted + non-deleted", but rather "return only deleted". Deleted records generally contain only a few fields such as `id`, `is_deleted=true`, `deleted_at`, `last_modified_at`.
 
-## 3. 合同 Contracts
+## 3. Contracts
 
-### 3.1 列表接口
+### 3.1 List Interface
 
 ```http
 GET /rr/api/v1/contracts
 ```
 
-用途：获取合同列表，可用于后台展示客户合同、合同金额、合同周期、MRR、递延收入、自动续约、合同来源等。
+Purpose: Retrieve the contract list, usable in the backend to display client contracts, contract amounts, contract periods, MRR, deferred revenue, auto-renewal, contract source, etc.
 
-文档链接：https://docs.campfire.ai/api-reference/revenue-recognition/list-contracts
+Documentation link: https://docs.campfire.ai/api-reference/revenue-recognition/list-contracts
 
-### 3.2 常用查询参数
+### 3.2 Common Query Parameters
 
-| 参数 | 中文含义 |
+| Parameter | Description |
 |---|---|
-| `include_deleted` | 是否查询已删除合同；为 `true` 时只返回已删除记录 |
-| `last_modified_at__gte` | 增量同步起始时间 |
-| `last_modified_at__lte` | 增量同步结束时间 |
-| `limit` | 每页数量 |
-| `offset` | 分页偏移量 |
-| `download` | 触发异步导出，生成合同 CSV 压缩包并邮件发送 |
+| `include_deleted` | Whether to query deleted contracts; when `true`, returns only deleted records |
+| `last_modified_at__gte` | Incremental sync start time |
+| `last_modified_at__lte` | Incremental sync end time |
+| `limit` | Number per page |
+| `offset` | Pagination offset |
+| `download` | Trigger an async export, generating a contract CSV archive and sending it via email |
 
-### 3.3 合同字段
+### 3.3 Contract Fields
 
-| 字段 | 中文含义 |
+| Field | Description |
 |---|---|
-| `id` | 合同 ID |
-| `entity_name` | 所属实体名称 |
-| `entity` | 所属实体 ID |
-| `client_name` | 客户名称 |
-| `client` | 客户 ID |
-| `client_terms` | 客户付款条款 |
-| `department_name` | 部门名称 |
-| `department` | 部门 ID |
-| `parent_department_name` | 上级部门名称 |
-| `parent_department` | 上级部门 ID |
-| `total_revenue` | 总收入 |
-| `total_mrr` | 总 MRR |
-| `total_deferred_revenue` | 总递延收入 |
-| `total_contract_value` | 合同总价值 |
-| `currency` | 合同币种 |
-| `entity_currency` | 实体本位币 |
-| `exchange_rate` | 汇率 |
-| `exchange_rate_book` | 账簿汇率 |
-| `contract_start_date` | 合同开始日期 |
-| `contract_end_date` | 合同结束日期 |
-| `effective_end_date` | 生效结束日期 |
-| `working_end_date` | 工作结束日期 |
-| `is_evergreen` | 是否 evergreen/无固定终止合同 |
-| `evergreen_locked_date` | evergreen 锁定日期 |
-| `billing_frequency` | 账单频率，例如 monthly |
-| `deal_name` | 交易/商机名称 |
-| `deal_id` | 交易/商机 ID |
-| `consultant` | 顾问 |
-| `closed_date` | 成交日期 |
-| `crm_link` | CRM 链接 |
-| `contract_link` | 合同链接 |
-| `status` | 合同状态，例如 `ACTIVE` |
-| `source` | 来源，例如 Salesforce |
-| `source_deal_data` | 来源系统交易数据 |
-| `auto_renew` | 是否自动续约 |
-| `auto_renew_duration` | 自动续约周期 |
-| `auto_renew_invoice` | 续约时是否自动生成发票 |
-| `auto_send_invoices` | 是否自动发送发票 |
-| `auto_apply_customer_stripe_config_to_invoices` | 是否自动应用客户 Stripe 配置 |
-| `usage_tiers` | 用量阶梯配置 |
-| `minimum_monthly_commitment_amount` | 最低月承诺金额 |
-| `minimum_monthly_commitment_quantity` | 最低月承诺数量 |
-| `purchase_order_number` | PO 采购订单号 |
-| `has_invoices` | 是否已有发票 |
-| `has_journal_entries` | 是否有关联 journal entries |
-| `has_credit_memos` | 是否有关联 credit memos |
-| `journal_entries` | 关联会计分录 ID 列表 |
-| `attachments` | 附件列表 |
-| `tag_ids` | 标签 ID 列表 |
-| `tag_group_ids` | 标签组 ID 列表 |
-| `created_at` | 创建时间 |
-| `last_modified_at` | 最后修改时间 |
-| `is_deleted` | 是否删除 |
-| `deleted_at` | 删除时间 |
+| `id` | Contract ID |
+| `entity_name` | Owning entity name |
+| `entity` | Owning entity ID |
+| `client_name` | Client name |
+| `client` | Client ID |
+| `client_terms` | Client payment terms |
+| `department_name` | Department name |
+| `department` | Department ID |
+| `parent_department_name` | Parent department name |
+| `parent_department` | Parent department ID |
+| `total_revenue` | Total revenue |
+| `total_mrr` | Total MRR |
+| `total_deferred_revenue` | Total deferred revenue |
+| `total_contract_value` | Total contract value |
+| `currency` | Contract currency |
+| `entity_currency` | Entity functional currency |
+| `exchange_rate` | Exchange rate |
+| `exchange_rate_book` | Book exchange rate |
+| `contract_start_date` | Contract start date |
+| `contract_end_date` | Contract end date |
+| `effective_end_date` | Effective end date |
+| `working_end_date` | Working end date |
+| `is_evergreen` | Whether evergreen / no fixed termination contract |
+| `evergreen_locked_date` | Evergreen locked date |
+| `billing_frequency` | Billing frequency, e.g. monthly |
+| `deal_name` | Deal/opportunity name |
+| `deal_id` | Deal/opportunity ID |
+| `consultant` | Consultant |
+| `closed_date` | Closed date |
+| `crm_link` | CRM link |
+| `contract_link` | Contract link |
+| `status` | Contract status, e.g. `ACTIVE` |
+| `source` | Source, e.g. Salesforce |
+| `source_deal_data` | Source system deal data |
+| `auto_renew` | Whether auto-renew |
+| `auto_renew_duration` | Auto-renewal duration |
+| `auto_renew_invoice` | Whether to auto-generate an invoice on renewal |
+| `auto_send_invoices` | Whether to auto-send invoices |
+| `auto_apply_customer_stripe_config_to_invoices` | Whether to auto-apply customer Stripe config |
+| `usage_tiers` | Usage tier configuration |
+| `minimum_monthly_commitment_amount` | Minimum monthly commitment amount |
+| `minimum_monthly_commitment_quantity` | Minimum monthly commitment quantity |
+| `purchase_order_number` | PO purchase order number |
+| `has_invoices` | Whether invoices already exist |
+| `has_journal_entries` | Whether there are associated journal entries |
+| `has_credit_memos` | Whether there are associated credit memos |
+| `journal_entries` | List of associated journal entry IDs |
+| `attachments` | Attachment list |
+| `tag_ids` | List of tag IDs |
+| `tag_group_ids` | List of tag group IDs |
+| `created_at` | Creation time |
+| `last_modified_at` | Last modified time |
+| `is_deleted` | Whether deleted |
+| `deleted_at` | Deletion time |
 
-### 3.4 合同附件字段
+### 3.4 Contract Attachment Fields
 
-| 字段 | 中文含义 |
+| Field | Description |
 |---|---|
-| `attachments[].id` | 附件 ID |
-| `attachments[].name` | 附件名称 |
-| `attachments[].url` | 附件 URL |
-| `attachments[].s3_path` | S3 路径 |
-| `attachments[].s3_content_type` | 文件 MIME 类型 |
-| `attachments[].s3_content_length` | 文件大小 |
-| `attachments[].created_by_name` | 创建人姓名 |
-| `attachments[].created_by_email` | 创建人邮箱 |
-| `attachments[].created_at` | 创建时间 |
+| `attachments[].id` | Attachment ID |
+| `attachments[].name` | Attachment name |
+| `attachments[].url` | Attachment URL |
+| `attachments[].s3_path` | S3 path |
+| `attachments[].s3_content_type` | File MIME type |
+| `attachments[].s3_content_length` | File size |
+| `attachments[].created_by_name` | Creator name |
+| `attachments[].created_by_email` | Creator email |
+| `attachments[].created_at` | Creation time |
 
-## 4. 客户发票 Invoices
+## 4. Customer Invoices
 
-### 4.1 列表接口
+### 4.1 List Interface
 
 ```http
 GET /coa/api/v1/invoice/
 ```
 
-用途：获取应收发票列表，适合管理后台展示客户发票、付款状态、应收余额、合同关联、行项目和税费信息。
+Purpose: Retrieve the AR invoice list, suitable for the admin backend to display customer invoices, payment status, AR balance, contract association, line items, and tax information.
 
-文档链接：https://docs.campfire.ai/api-reference/accounts-receivable/list-invoices
+Documentation link: https://docs.campfire.ai/api-reference/accounts-receivable/list-invoices
 
-### 4.2 常用查询参数
+### 4.2 Common Query Parameters
 
-| 参数 | 中文含义 |
+| Parameter | Description |
 |---|---|
-| `client` | 按客户 ID 过滤，可重复传多个 |
-| `parent_client` | 按父客户 ID 过滤，包含其子客户 |
-| `contract` | 按合同 ID 过滤 |
-| `entity` | 按实体 ID 过滤，可重复传多个 |
-| `currency` | 按币种过滤 |
-| `invoice_number` | 按发票号精确过滤 |
-| `ref_number` | 按引用号精确过滤 |
-| `start_date` | 发票日期起始 |
-| `end_date` | 发票日期结束 |
-| `paid_date_from` | 付款日期起始 |
-| `paid_date_to` | 付款日期结束 |
-| `status` | 付款状态/账龄状态 |
-| `sentStatus` | 发送状态，`not_sent` 或 `sent` |
-| `line_tag_id` | 按发票行标签过滤 |
-| `line_tag_group_id` | 按发票行标签组过滤 |
-| `q` | 搜索发票号、地址、发票消息、客户名称 |
-| `sort` | 排序，默认 `-invoice_date`，支持 `client_name`、`amount_due` 等 |
-| `download` | 触发异步 CSV 导出并邮件发送 |
-| `limit` / `offset` | 分页 |
+| `client` | Filter by client ID; can be passed multiple times |
+| `parent_client` | Filter by parent client ID, including its sub-clients |
+| `contract` | Filter by contract ID |
+| `entity` | Filter by entity ID; can be passed multiple times |
+| `currency` | Filter by currency |
+| `invoice_number` | Filter by exact invoice number |
+| `ref_number` | Filter by exact reference number |
+| `start_date` | Invoice date start |
+| `end_date` | Invoice date end |
+| `paid_date_from` | Payment date start |
+| `paid_date_to` | Payment date end |
+| `status` | Payment status / aging status |
+| `sentStatus` | Sent status, `not_sent` or `sent` |
+| `line_tag_id` | Filter by invoice line tag |
+| `line_tag_group_id` | Filter by invoice line tag group |
+| `q` | Search invoice number, address, invoice message, client name |
+| `sort` | Sort, default `-invoice_date`, supports `client_name`, `amount_due`, etc. |
+| `download` | Trigger an async CSV export and send via email |
+| `limit` / `offset` | Pagination |
 
-### 4.3 发票主字段
+### 4.3 Invoice Main Fields
 
-| 字段 | 中文含义 |
+| Field | Description |
 |---|---|
-| `id` | 发票 ID |
-| `invoice_number` | 发票号 |
-| `status` | 发票/付款状态 |
-| `past_due_days` | 逾期天数 |
-| `client` | 客户 ID |
-| `client_name` | 客户名称 |
-| `client_email` | 客户邮箱 |
-| `client_invoice_message` | 客户发票消息 |
-| `entity` | 实体 ID |
-| `entity_name` | 实体名称 |
-| `entity_currency` | 实体币种 |
-| `entity_invoice_message` | 实体发票消息 |
-| `contract` | 关联合同 ID |
-| `contract_name` | 关联合同名称 |
-| `contract_custom_fields` | 合同自定义字段 |
-| `invoice_date` | 发票日期 |
-| `due_date` | 到期日期 |
-| `sent_date` | 发送日期 |
-| `last_sent_at` | 最近发送时间 |
-| `auto_sent_at` | 自动发送时间 |
-| `paid_date` | 付款完成日期 |
-| `uncollectible_date` | 坏账/不可收回日期 |
-| `voided_date` | 作废日期 |
-| `period_start` | 服务/账单周期开始 |
-| `period_end` | 服务/账单周期结束 |
-| `item_date` | 项目日期 |
-| `total_amount` | 发票总金额 |
-| `amount_paid` | 已付金额 |
-| `amount_due` | 应收余额 |
-| `discount` | 折扣 |
-| `payment_term_applied_discount` | 付款条款应用折扣 |
-| `currency` | 币种 |
-| `exchange_rate` | 汇率 |
-| `exchange_rate_book` | 账簿汇率 |
-| `billing_address` | 账单地址 |
-| `billing_addressee` | 账单收件人 |
-| `shipping_address` | 收货地址 |
-| `shipping_addressee` | 收货收件人 |
-| `shipping_date` | 发货日期 |
-| `ref_number` | 引用号 |
-| `purchase_order_number` | PO 采购订单号 |
-| `message_on_invoice` | 发票备注/展示消息 |
-| `location_of_sale` | 销售地点 |
-| `vat_number` | VAT 税号 |
-| `tax_rate` | 税率 ID |
-| `tax_rate_name` | 税率名称 |
-| `tax_rate_value` | 税率值 |
-| `payment_term` | 付款条款 ID |
-| `payment_term_name` | 付款条款名称 |
-| `revenue_transactions` | 关联收入交易 ID 列表 |
-| `journal_entry` | 关联 journal entry |
-| `ar_account` | 应收科目 ID |
-| `bad_debt_journal_entry` | 坏账 journal entry |
-| `voided_journal_entry` | 作废 journal entry |
-| `entity_transfer_journal_entry` | 实体转移 journal entry |
-| `source` | 来源系统 |
-| `source_id` | 来源系统 ID |
-| `source_file` | 来源文件 ID |
-| `integration_id` | 集成 ID |
-| `integration_context` | 集成上下文 |
-| `invoice_language` | 发票语言 |
-| `invoice_labels` | 发票标签 |
-| `warning_message` | 警告信息 |
-| `created_at` | 创建时间 |
-| `last_modified_at` | 最后修改时间 |
-| `is_deleted` | 是否删除 |
-| `deleted_at` | 删除时间 |
+| `id` | Invoice ID |
+| `invoice_number` | Invoice number |
+| `status` | Invoice / payment status |
+| `past_due_days` | Days past due |
+| `client` | Client ID |
+| `client_name` | Client name |
+| `client_email` | Client email |
+| `client_invoice_message` | Client invoice message |
+| `entity` | Entity ID |
+| `entity_name` | Entity name |
+| `entity_currency` | Entity currency |
+| `entity_invoice_message` | Entity invoice message |
+| `contract` | Associated contract ID |
+| `contract_name` | Associated contract name |
+| `contract_custom_fields` | Contract custom fields |
+| `invoice_date` | Invoice date |
+| `due_date` | Due date |
+| `sent_date` | Sent date |
+| `last_sent_at` | Most recent sent time |
+| `auto_sent_at` | Auto-sent time |
+| `paid_date` | Payment completion date |
+| `uncollectible_date` | Bad debt / uncollectible date |
+| `voided_date` | Voided date |
+| `period_start` | Service / billing period start |
+| `period_end` | Service / billing period end |
+| `item_date` | Item date |
+| `total_amount` | Invoice total amount |
+| `amount_paid` | Amount paid |
+| `amount_due` | AR balance |
+| `discount` | Discount |
+| `payment_term_applied_discount` | Discount applied by payment term |
+| `currency` | Currency |
+| `exchange_rate` | Exchange rate |
+| `exchange_rate_book` | Book exchange rate |
+| `billing_address` | Billing address |
+| `billing_addressee` | Billing addressee |
+| `shipping_address` | Shipping address |
+| `shipping_addressee` | Shipping addressee |
+| `shipping_date` | Shipping date |
+| `ref_number` | Reference number |
+| `purchase_order_number` | PO purchase order number |
+| `message_on_invoice` | Invoice note / display message |
+| `location_of_sale` | Location of sale |
+| `vat_number` | VAT number |
+| `tax_rate` | Tax rate ID |
+| `tax_rate_name` | Tax rate name |
+| `tax_rate_value` | Tax rate value |
+| `payment_term` | Payment term ID |
+| `payment_term_name` | Payment term name |
+| `revenue_transactions` | List of associated revenue transaction IDs |
+| `journal_entry` | Associated journal entry |
+| `ar_account` | AR account ID |
+| `bad_debt_journal_entry` | Bad debt journal entry |
+| `voided_journal_entry` | Voided journal entry |
+| `entity_transfer_journal_entry` | Entity transfer journal entry |
+| `source` | Source system |
+| `source_id` | Source system ID |
+| `source_file` | Source file ID |
+| `integration_id` | Integration ID |
+| `integration_context` | Integration context |
+| `invoice_language` | Invoice language |
+| `invoice_labels` | Invoice labels |
+| `warning_message` | Warning message |
+| `created_at` | Creation time |
+| `last_modified_at` | Last modified time |
+| `is_deleted` | Whether deleted |
+| `deleted_at` | Deletion time |
 
-### 4.4 Stripe / 税务集成字段
+### 4.4 Stripe / Tax Integration Fields
 
-| 字段 | 中文含义 |
+| Field | Description |
 |---|---|
-| `use_stripe_auto_bill` | 是否使用 Stripe 自动扣款 |
-| `client_use_stripe_auto_bill` | 客户是否启用 Stripe 自动扣款 |
-| `stripe_connection` | Stripe 连接 ID |
-| `stripe_connection_name` | Stripe 连接名称 |
-| `stripe_connection_entity` | Stripe 连接实体 |
-| `stripe_connection_billing_portal_enabled` | Stripe billing portal 是否启用 |
+| `use_stripe_auto_bill` | Whether to use Stripe auto-billing |
+| `client_use_stripe_auto_bill` | Whether the client has Stripe auto-billing enabled |
+| `stripe_connection` | Stripe connection ID |
+| `stripe_connection_name` | Stripe connection name |
+| `stripe_connection_entity` | Stripe connection entity |
+| `stripe_connection_billing_portal_enabled` | Whether Stripe billing portal is enabled |
 | `stripe_payment_link_id` | Stripe Payment Link ID |
 | `stripe_payment_intent_id` | Stripe Payment Intent ID |
 | `stripe_invoice_id` | Stripe Invoice ID |
-| `stripe_pdf_url` | Stripe 发票 PDF URL |
-| `stripe_payment_link` | Stripe 支付链接 |
-| `avalara_connection` | Avalara 连接 ID |
-| `avalara_connection_name` | Avalara 连接名称 |
-| `avalara_connection_company` | Avalara 公司 |
-| `anrok_connection` | Anrok 连接 ID |
+| `stripe_pdf_url` | Stripe invoice PDF URL |
+| `stripe_payment_link` | Stripe payment link |
+| `avalara_connection` | Avalara connection ID |
+| `avalara_connection_name` | Avalara connection name |
+| `avalara_connection_company` | Avalara company |
+| `anrok_connection` | Anrok connection ID |
 | `anrok_transaction_id` | Anrok transaction ID |
-| `sphere_connection` | Sphere 连接 ID |
+| `sphere_connection` | Sphere connection ID |
 
-### 4.5 发票行项目字段
+### 4.5 Invoice Line Item Fields
 
-| 字段 | 中文含义 |
+| Field | Description |
 |---|---|
-| `lines[].id` | 发票行 ID |
-| `lines[].product` | 产品 ID |
-| `lines[].product_name` | 产品名称 |
-| `lines[].product_bundle` | 产品包 ID |
-| `lines[].product_bundle_name` | 产品包名称 |
-| `lines[].stripe_product_id` | Stripe 产品 ID |
-| `lines[].product_is_taxable` | 产品是否应税 |
-| `lines[].service_date` | 服务日期 |
-| `lines[].description` | 行项目描述 |
-| `lines[].quantity` | 数量 |
-| `lines[].rate` | 单价 |
-| `lines[].amount` | 金额 |
-| `lines[].tax` | 税额 |
-| `lines[].tax_description` | 税费描述 |
-| `lines[].discount` | 折扣 |
-| `lines[].discount_percentage` | 折扣百分比 |
-| `lines[].discount_amount` | 折扣金额 |
-| `lines[].currency` | 币种 |
-| `lines[].department` | 部门 ID |
-| `lines[].department_name` | 部门名称 |
-| `lines[].department_code` | 部门编码 |
-| `lines[].tags` | 标签对象列表 |
-| `lines[].tag_ids` | 标签 ID 列表 |
-| `lines[].tag_group_ids` | 标签组 ID 列表 |
+| `lines[].id` | Invoice line ID |
+| `lines[].product` | Product ID |
+| `lines[].product_name` | Product name |
+| `lines[].product_bundle` | Product bundle ID |
+| `lines[].product_bundle_name` | Product bundle name |
+| `lines[].stripe_product_id` | Stripe product ID |
+| `lines[].product_is_taxable` | Whether the product is taxable |
+| `lines[].service_date` | Service date |
+| `lines[].description` | Line item description |
+| `lines[].quantity` | Quantity |
+| `lines[].rate` | Unit price |
+| `lines[].amount` | Amount |
+| `lines[].tax` | Tax amount |
+| `lines[].tax_description` | Tax description |
+| `lines[].discount` | Discount |
+| `lines[].discount_percentage` | Discount percentage |
+| `lines[].discount_amount` | Discount amount |
+| `lines[].currency` | Currency |
+| `lines[].department` | Department ID |
+| `lines[].department_name` | Department name |
+| `lines[].department_code` | Department code |
+| `lines[].tags` | Tag object list |
+| `lines[].tag_ids` | List of tag IDs |
+| `lines[].tag_group_ids` | List of tag group IDs |
 | `lines[].anrok_item_id` | Anrok item ID |
 | `lines[].sphere_item_id` | Sphere item ID |
-| `lines[].created_at` | 创建时间 |
-| `lines[].last_modified_at` | 最后修改时间 |
+| `lines[].created_at` | Creation time |
+| `lines[].last_modified_at` | Last modified time |
 
-## 5. 供应商/客户 Vendors
+## 5. Vendors / Customers
 
-### 5.1 列表接口
+### 5.1 List Interface
 
 ```http
 GET /coa/api/vendor
 ```
 
-用途：获取供应商和客户主数据。Campfire 的该接口通过 `vendor_type` 区分 `vendor` 和 `customer`。
+Purpose: Retrieve vendor and customer master data. Campfire's interface distinguishes `vendor` and `customer` via `vendor_type`.
 
-文档链接：https://docs.campfire.ai/api-reference/company-objects/list-vendors
+Documentation link: https://docs.campfire.ai/api-reference/company-objects/list-vendors
 
-### 5.2 常用查询参数
+### 5.2 Common Query Parameters
 
-| 参数 | 中文含义 |
+| Parameter | Description |
 |---|---|
-| `vendor_type` | 类型过滤：`vendor` 或 `customer`，可重复传多个 |
-| `external_id` | 按外部 ID 过滤 |
-| `include_inactive` | 是否包含 inactive vendors |
-| `include_deleted` | 是否查询已删除记录 |
-| `last_modified_at__gte` | 增量同步起始时间 |
-| `last_modified_at__lte` | 增量同步结束时间 |
-| `q` | 搜索名称、DBA、邮箱、公司名；如果是数字也搜索 ID |
-| `sort` | 排序，默认 `name`，支持多字段逗号分隔 |
-| `limit` / `offset` | 分页 |
+| `vendor_type` | Type filter: `vendor` or `customer`; can be passed multiple times |
+| `external_id` | Filter by external ID |
+| `include_inactive` | Whether to include inactive vendors |
+| `include_deleted` | Whether to query deleted records |
+| `last_modified_at__gte` | Incremental sync start time |
+| `last_modified_at__lte` | Incremental sync end time |
+| `q` | Search by name, DBA, email, company name; also searches ID if numeric |
+| `sort` | Sort, default `name`, supports multiple comma-separated fields |
+| `limit` / `offset` | Pagination |
 
-### 5.3 Vendor 字段
+### 5.3 Vendor Fields
 
-| 字段 | 中文含义 |
+| Field | Description |
 |---|---|
-| `id` | 供应商/客户 ID |
-| `vendor_type` | 类型，`vendor` 或 `customer` |
-| `name` | 名称 |
-| `dba` | DBA 名称 |
-| `company_name` | 公司名称 |
-| `website` | 官网 |
-| `first_name` | 联系人名 |
-| `last_name` | 联系人姓 |
-| `email` | 邮箱 |
-| `phone_number` | 电话 |
-| `mobile_number` | 手机 |
-| `address_street_1` | 地址 1 |
-| `address_street_2` | 地址 2 |
-| `city` | 城市 |
-| `state` | 州/省 |
-| `zip_code` | 邮编 |
-| `country` | 国家 |
-| `billing_address_street_1` | 账单地址 1 |
-| `billing_address_street_2` | 账单地址 2 |
-| `billing_city` | 账单城市 |
-| `billing_state` | 账单州/省 |
-| `billing_zip_code` | 账单邮编 |
-| `billing_country` | 账单国家 |
-| `shipping_addressee` | 收货收件人 |
-| `billing_addressee` | 账单收件人 |
-| `notes` | 备注 |
-| `business_id_ssn` | 企业税号/SSN |
-| `is_1099` | 是否 1099 供应商 |
-| `vat_number` | VAT 税号 |
-| `business_type` | 业务类型 |
-| `business_category` | 业务分类 |
-| `entity_use_code` | 实体使用代码/税务用途代码 |
-| `external_id` | 外部系统 ID |
+| `id` | Vendor/customer ID |
+| `vendor_type` | Type, `vendor` or `customer` |
+| `name` | Name |
+| `dba` | DBA name |
+| `company_name` | Company name |
+| `website` | Website |
+| `first_name` | Contact first name |
+| `last_name` | Contact last name |
+| `email` | Email |
+| `phone_number` | Phone |
+| `mobile_number` | Mobile |
+| `address_street_1` | Address line 1 |
+| `address_street_2` | Address line 2 |
+| `city` | City |
+| `state` | State/province |
+| `zip_code` | Zip code |
+| `country` | Country |
+| `billing_address_street_1` | Billing address line 1 |
+| `billing_address_street_2` | Billing address line 2 |
+| `billing_city` | Billing city |
+| `billing_state` | Billing state/province |
+| `billing_zip_code` | Billing zip code |
+| `billing_country` | Billing country |
+| `shipping_addressee` | Shipping addressee |
+| `billing_addressee` | Billing addressee |
+| `notes` | Notes |
+| `business_id_ssn` | Business tax ID / SSN |
+| `is_1099` | Whether a 1099 vendor |
+| `vat_number` | VAT number |
+| `business_type` | Business type |
+| `business_category` | Business category |
+| `entity_use_code` | Entity use code / tax usage code |
+| `external_id` | External system ID |
 | `bill_vendor_id` | bill vendor ID |
-| `abbreviation` | 简称 |
-| `invoice_message` | 发票消息 |
-| `invoice_labels` | 发票标签 |
-| `invoice_language` | 发票语言 |
-| `payment_term` | 付款条款 ID |
-| `payment_term_name_display` | 付款条款展示名称 |
-| `default_expense_category` | 默认费用科目 |
-| `parent` | 父级供应商/客户 ID |
-| `parent_name` | 父级名称 |
-| `lineage_array` | 层级路径 |
-| `vendor_custom_field_1` | 自定义字段 1 ID |
-| `vendor_custom_field_1_name` | 自定义字段 1 名称 |
+| `abbreviation` | Abbreviation |
+| `invoice_message` | Invoice message |
+| `invoice_labels` | Invoice labels |
+| `invoice_language` | Invoice language |
+| `payment_term` | Payment term ID |
+| `payment_term_name_display` | Payment term display name |
+| `default_expense_category` | Default expense account |
+| `parent` | Parent vendor/customer ID |
+| `parent_name` | Parent name |
+| `lineage_array` | Hierarchy path |
+| `vendor_custom_field_1` | Custom field 1 ID |
+| `vendor_custom_field_1_name` | Custom field 1 name |
 | `customer` | Campfire customer ID |
-| `created_at` | 创建时间 |
-| `last_modified_at` | 最后修改时间 |
-| `is_deleted` | 是否删除 |
-| `deleted_at` | 删除时间 |
+| `created_at` | Creation time |
+| `last_modified_at` | Last modified time |
+| `is_deleted` | Whether deleted |
+| `deleted_at` | Deletion time |
 
-### 5.4 联系人字段
+### 5.4 Contact Fields
 
-| 字段 | 中文含义 |
+| Field | Description |
 |---|---|
-| `contacts[].id` | 联系人 ID |
-| `contacts[].name` | 联系人姓名 |
-| `contacts[].first_name` | 名 |
-| `contacts[].last_name` | 姓 |
-| `contacts[].email` | 邮箱 |
-| `contacts[].phone_number` | 电话 |
-| `contacts[].mobile_number` | 手机 |
-| `contacts[].last_modified_at` | 最后修改时间 |
-| `contacts[].is_deleted` | 是否删除 |
-| `contacts[].deleted_at` | 删除时间 |
+| `contacts[].id` | Contact ID |
+| `contacts[].name` | Contact name |
+| `contacts[].first_name` | First name |
+| `contacts[].last_name` | Last name |
+| `contacts[].email` | Email |
+| `contacts[].phone_number` | Phone |
+| `contacts[].mobile_number` | Mobile |
+| `contacts[].last_modified_at` | Last modified time |
+| `contacts[].is_deleted` | Whether deleted |
+| `contacts[].deleted_at` | Deletion time |
 
-### 5.5 Stripe / 税务字段
+### 5.5 Stripe / Tax Fields
 
-| 字段 | 中文含义 |
+| Field | Description |
 |---|---|
 | `stripe_customer_id` | Stripe Customer ID |
-| `stripe_connection` | Stripe 连接 ID |
-| `stripe_connection_name` | Stripe 连接名称 |
-| `stripe_connection_entity` | Stripe 连接实体 |
+| `stripe_connection` | Stripe connection ID |
+| `stripe_connection_name` | Stripe connection name |
+| `stripe_connection_entity` | Stripe connection entity |
 | `stripe_connection_portal_url` | Stripe Portal URL |
-| `stripe_connection_portal_enabled` | Portal 是否启用 |
-| `stripe_connection_invoicing_enabled` | Stripe invoicing 是否启用 |
-| `use_stripe_auto_bill` | 是否自动扣款 |
+| `stripe_connection_portal_enabled` | Whether Portal is enabled |
+| `stripe_connection_invoicing_enabled` | Whether Stripe invoicing is enabled |
+| `use_stripe_auto_bill` | Whether auto-billing |
 | `anrok_customer_id` | Anrok customer ID |
 
-## 6. 应付账单 Accounting Bills
+## 6. Accounting Bills
 
-### 6.1 列表接口
+### 6.1 List Interface
 
 ```http
 GET /coa/api/v1/bill/
 ```
 
-用途：获取应付账款账单列表，也就是供应商账单/供应商发票。列表页文档说明支持日期、付款状态、供应商、实体、币种、全文搜索、分页、排序和异步导出。
+Purpose: Retrieve the accounts payable bill list, i.e. vendor bills / vendor invoices. The list page documentation states it supports filtering by date, payment status, vendor, entity, currency, full-text search, pagination, sorting, and async export.
 
-文档链接：https://docs.campfire.ai/api-reference/accounts-payable/list-accounting-bills
+Documentation link: https://docs.campfire.ai/api-reference/accounts-payable/list-accounting-bills
 
-注意：该列表接口文档页的 Response 标注为 `No response body`，但详情接口提供了完整字段结构。实际对接时建议先调用列表获取 ID，再用详情接口补齐字段。
+Note: The Response on this list interface's documentation page is marked as `No response body`, but the detail interface provides the full field structure. For actual integration, it is recommended to first call the list to get IDs, then use the detail interface to fill in fields.
 
-### 6.2 常用查询参数
+### 6.2 Common Query Parameters
 
-| 参数 | 中文含义 |
+| Parameter | Description |
 |---|---|
-| `vendor` | 按供应商 ID 过滤，可重复传多个 |
-| `entity` | 按实体 ID 过滤，可重复传多个 |
-| `currency` | 按币种过滤 |
-| `start_date` | bill_date 起始日期 |
-| `end_date` | bill_date 结束日期 |
-| `status` | 付款状态/账龄状态 |
-| `q` | 搜索邮寄地址、bill number、bill 消息、供应商名称 |
-| `sort` | 排序，默认 `-bill_date`，支持 `vendor_name`、`total_amount`、`amount_paid`、`amount_due`、`payment` |
-| `download` | 触发异步下载并邮件发送 |
-| `include_deleted` | 是否查询已删除记录 |
-| `last_modified_at__gte` | 增量同步起始时间 |
-| `last_modified_at__lte` | 增量同步结束时间 |
-| `limit` / `offset` | 分页，默认 `limit=50`，最大 `1000` |
+| `vendor` | Filter by vendor ID; can be passed multiple times |
+| `entity` | Filter by entity ID; can be passed multiple times |
+| `currency` | Filter by currency |
+| `start_date` | bill_date start date |
+| `end_date` | bill_date end date |
+| `status` | Payment status / aging status |
+| `q` | Search mailing address, bill number, bill message, vendor name |
+| `sort` | Sort, default `-bill_date`, supports `vendor_name`, `total_amount`, `amount_paid`, `amount_due`, `payment` |
+| `download` | Trigger async download and send via email |
+| `include_deleted` | Whether to query deleted records |
+| `last_modified_at__gte` | Incremental sync start time |
+| `last_modified_at__lte` | Incremental sync end time |
+| `limit` / `offset` | Pagination, default `limit=50`, max `1000` |
 
-### 6.3 详情接口
+### 6.3 Detail Interface
 
 ```http
 GET /coa/api/v1/bill/{id}/
 ```
 
-文档链接：https://docs.campfire.ai/api-reference/accounts-payable/retrieve-accounting-bill
+Documentation link: https://docs.campfire.ai/api-reference/accounts-payable/retrieve-accounting-bill
 
-### 6.4 Bill 主字段
+### 6.4 Bill Main Fields
 
-| 字段 | 中文含义 |
+| Field | Description |
 |---|---|
 | `id` | Bill ID |
-| `bill_number` | Bill 编号 |
-| `bill_date` | Bill 日期 |
-| `due_date` | 到期日期 |
-| `paid_date` | 付款日期 |
-| `item_date` | 项目日期 |
-| `status` | 状态，例如 `partially_paid` |
-| `payment_status` | 付款状态 |
-| `past_due_days` | 逾期天数 |
-| `vendor` | 供应商 ID |
-| `vendor_name` | 供应商名称 |
-| `entity` | 实体 ID |
-| `entity_name` | 实体名称 |
-| `entity_currency` | 实体币种 |
-| `mailing_address` | 邮寄地址 |
-| `terms` | 条款 |
-| `payment_term` | 付款条款 ID |
-| `payment_term_name` | 付款条款名称 |
-| `message_on_bill` | Bill 备注/消息 |
-| `total_amount` | 总金额 |
-| `amount_paid` | 已付金额 |
-| `amount_due` | 应付余额 |
-| `currency` | 币种 |
-| `exchange_rate` | 汇率 |
-| `exchange_rate_book` | 账簿汇率 |
-| `source` | 来源 |
-| `source_id` | 来源 ID |
-| `source_file` | 来源文件 ID |
-| `journal_entry` | 关联 journal entry |
-| `payment_journal_entries` | 付款 journal entries |
-| `tax_rate` | 税率 ID |
-| `custom_fields` | 自定义字段对象 |
-| `attachments` | 附件列表 |
-| `voided_date` | 作废日期 |
-| `voided_journal_entry_order` | 作废 journal entry 编号 |
-| `created_at` | 创建时间 |
-| `last_modified_at` | 最后修改时间 |
+| `bill_number` | Bill number |
+| `bill_date` | Bill date |
+| `due_date` | Due date |
+| `paid_date` | Payment date |
+| `item_date` | Item date |
+| `status` | Status, e.g. `partially_paid` |
+| `payment_status` | Payment status |
+| `past_due_days` | Days past due |
+| `vendor` | Vendor ID |
+| `vendor_name` | Vendor name |
+| `entity` | Entity ID |
+| `entity_name` | Entity name |
+| `entity_currency` | Entity currency |
+| `mailing_address` | Mailing address |
+| `terms` | Terms |
+| `payment_term` | Payment term ID |
+| `payment_term_name` | Payment term name |
+| `message_on_bill` | Bill note / message |
+| `total_amount` | Total amount |
+| `amount_paid` | Amount paid |
+| `amount_due` | AP balance |
+| `currency` | Currency |
+| `exchange_rate` | Exchange rate |
+| `exchange_rate_book` | Book exchange rate |
+| `source` | Source |
+| `source_id` | Source ID |
+| `source_file` | Source file ID |
+| `journal_entry` | Associated journal entry |
+| `payment_journal_entries` | Payment journal entries |
+| `tax_rate` | Tax rate ID |
+| `custom_fields` | Custom fields object |
+| `attachments` | Attachment list |
+| `voided_date` | Voided date |
+| `voided_journal_entry_order` | Voided journal entry number |
+| `created_at` | Creation time |
+| `last_modified_at` | Last modified time |
 
-### 6.5 Bill 行项目字段
+### 6.5 Bill Line Item Fields
 
-| 字段 | 中文含义 |
+| Field | Description |
 |---|---|
-| `lines[].id` | 行项目 ID |
-| `lines[].account` | 费用科目 ID |
-| `lines[].account_number` | 科目编号 |
-| `lines[].account_name` | 科目名称 |
-| `lines[].department` | 部门 ID |
-| `lines[].department_name` | 部门名称 |
+| `lines[].id` | Line item ID |
+| `lines[].account` | Expense account ID |
+| `lines[].account_number` | Account number |
+| `lines[].account_name` | Account name |
+| `lines[].department` | Department ID |
+| `lines[].department_name` | Department name |
 | `lines[].bill_customer` | Bill customer ID |
-| `lines[].bill_customer_name` | Bill customer 名称 |
-| `lines[].description` | 描述 |
-| `lines[].amount` | 金额 |
-| `lines[].tax` | 税额 |
-| `lines[].tax_description` | 税费描述 |
-| `lines[].currency` | 币种 |
-| `lines[].source` | 来源 |
-| `lines[].source_id` | 来源 ID |
-| `lines[].tags` | 标签列表 |
-| `lines[].amortization_schedule` | 摊销计划 |
-| `lines[].created_at` | 创建时间 |
-| `lines[].last_modified_at` | 最后修改时间 |
+| `lines[].bill_customer_name` | Bill customer name |
+| `lines[].description` | Description |
+| `lines[].amount` | Amount |
+| `lines[].tax` | Tax amount |
+| `lines[].tax_description` | Tax description |
+| `lines[].currency` | Currency |
+| `lines[].source` | Source |
+| `lines[].source_id` | Source ID |
+| `lines[].tags` | Tag list |
+| `lines[].amortization_schedule` | Amortization schedule |
+| `lines[].created_at` | Creation time |
+| `lines[].last_modified_at` | Last modified time |
 
-### 6.6 Bill 付款字段
+### 6.6 Bill Payment Fields
 
-| 字段 | 中文含义 |
+| Field | Description |
 |---|---|
-| `payments[].id` | 付款 ID |
-| `payments[].amount` | 付款金额 |
-| `payments[].payment_date` | 付款日期 |
-| `payments[].currency` | 币种 |
-| `payments[].payment_transaction_bank_description` | 银行交易描述 |
-| `payments[].payment_transaction` | 付款交易 ID |
-| `payments[].payment_journal_entry` | 付款 journal entry ID |
-| `payments[].payment_journal_entry_order` | 付款 journal entry 编号 |
-| `payments[].voided_journal_entry` | 作废 journal entry ID |
-| `payments[].voided_journal_entry_order` | 作废 journal entry 编号 |
-| `payments[].source` | 付款来源 |
-| `payments[].created_at` | 创建时间 |
+| `payments[].id` | Payment ID |
+| `payments[].amount` | Payment amount |
+| `payments[].payment_date` | Payment date |
+| `payments[].currency` | Currency |
+| `payments[].payment_transaction_bank_description` | Bank transaction description |
+| `payments[].payment_transaction` | Payment transaction ID |
+| `payments[].payment_journal_entry` | Payment journal entry ID |
+| `payments[].payment_journal_entry_order` | Payment journal entry number |
+| `payments[].voided_journal_entry` | Voided journal entry ID |
+| `payments[].voided_journal_entry_order` | Voided journal entry number |
+| `payments[].source` | Payment source |
+| `payments[].created_at` | Creation time |
 
-### 6.7 附件字段
+### 6.7 Attachment Fields
 
-| 字段 | 中文含义 |
+| Field | Description |
 |---|---|
-| `attachments[].id` | 附件 ID |
-| `attachments[].name` | 文件名 |
-| `attachments[].file_size` | 文件大小 |
-| `attachments[].content_type` | 文件 MIME 类型 |
-| `attachments[].url` | 文件 URL |
-| `attachments[].created_at` | 创建时间 |
+| `attachments[].id` | Attachment ID |
+| `attachments[].name` | File name |
+| `attachments[].file_size` | File size |
+| `attachments[].content_type` | File MIME type |
+| `attachments[].url` | File URL |
+| `attachments[].created_at` | Creation time |
 
-## 7. 收入确认 Revenue Recognition
+## 7. Revenue Recognition
 
-### 7.1 相关接口
+### 7.1 Related Interfaces
 
-| 数据 | 接口 | 中文说明 |
+| Data | Interface | Description |
 |---|---|---|
-| 收入交易列表 | `GET /rr/api/v1/revenue-transactions` | 获取收入确认交易明细 |
-| 收入交易详情 | `GET /rr/api/v1/revenue-transactions/{id}` | 获取单条收入交易 |
-| 合同产品 | `GET /rr/api/v1/products` 或目录中的 Contract Products 相关接口 | 获取合同产品/产品包 |
-| 合同包 | `GET /rr/api/v1/contract-bundles` | 获取 contract bundle |
-| 合同里程碑 | `GET /rr/api/v1/contracts/{contract_id}/milestones` | 获取 milestone 收入确认节点 |
-| 合同订阅 | `GET /rr/api/v1/contracts/{contract_id}/subscriptions` | 获取 subscription schedule |
-| 合同用量收入 | `GET /rr/api/v1/contracts/{contract_id}/usage` | 获取 usage revenue |
+| Revenue Transaction List | `GET /rr/api/v1/revenue-transactions` | Retrieve revenue recognition transaction details |
+| Revenue Transaction Details | `GET /rr/api/v1/revenue-transactions/{id}` | Retrieve a single revenue transaction |
+| Contract Products | `GET /rr/api/v1/products` or the Contract Products related interfaces in the catalog | Retrieve contract products / product bundles |
+| Contract Bundles | `GET /rr/api/v1/contract-bundles` | Retrieve contract bundle |
+| Contract Milestones | `GET /rr/api/v1/contracts/{contract_id}/milestones` | Retrieve milestone revenue recognition points |
+| Contract Subscriptions | `GET /rr/api/v1/contracts/{contract_id}/subscriptions` | Retrieve subscription schedule |
+| Contract Usage Revenue | `GET /rr/api/v1/contracts/{contract_id}/usage` | Retrieve usage revenue |
 
-### 7.2 常见字段
+### 7.2 Common Fields
 
-收入确认字段会根据具体子接口变化。管理后台一般重点取：
+Revenue recognition fields vary by specific sub-interface. The admin backend generally focuses on:
 
-| 字段 | 中文含义 |
+| Field | Description |
 |---|---|
-| `id` | 记录 ID |
-| `contract` | 合同 ID |
-| `contract_name` | 合同名称 |
-| `client` / `client_name` | 客户 |
-| `entity` / `entity_name` | 实体 |
-| `product` / `product_name` | 产品 |
-| `revenue_amount` 或类似金额字段 | 确认收入金额 |
-| `deferred_revenue` 或类似字段 | 递延收入 |
-| `recognition_date` 或日期字段 | 收入确认日期 |
-| `currency` | 币种 |
-| `journal_entry` | 关联会计分录 |
-| `created_at` | 创建时间 |
-| `last_modified_at` | 最后修改时间 |
-| `is_deleted` | 是否删除 |
-| `deleted_at` | 删除时间 |
+| `id` | Record ID |
+| `contract` | Contract ID |
+| `contract_name` | Contract name |
+| `client` / `client_name` | Client |
+| `entity` / `entity_name` | Entity |
+| `product` / `product_name` | Product |
+| `revenue_amount` or similar amount field | Recognized revenue amount |
+| `deferred_revenue` or similar field | Deferred revenue |
+| `recognition_date` or date field | Revenue recognition date |
+| `currency` | Currency |
+| `journal_entry` | Associated journal entry |
+| `created_at` | Creation time |
+| `last_modified_at` | Last modified time |
+| `is_deleted` | Whether deleted |
+| `deleted_at` | Deletion time |
 
-## 8. 银行账户 Bank Accounts
+## 8. Bank Accounts
 
-### 8.1 列表接口
+### 8.1 List Interface
 
 ```http
 GET /ca/api/account
 ```
 
-用途：获取银行账户列表、余额、账户状态和银行识别信息。
+Purpose: Retrieve the bank account list, balances, account status, and bank identification info.
 
-文档链接：https://docs.campfire.ai/api-reference/cash-management/list-bank-accounts
+Documentation link: https://docs.campfire.ai/api-reference/cash-management/list-bank-accounts
 
-### 8.2 常用查询参数
+### 8.2 Common Query Parameters
 
-| 参数 | 中文含义 |
+| Parameter | Description |
 |---|---|
-| `chart_of_accounts_account` | 按关联会计科目过滤 |
-| `include_deleted` | 是否查询已删除记录 |
-| `last_modified_at__gte` | 增量同步起始时间 |
-| `last_modified_at__lte` | 增量同步结束时间 |
-| `limit` / `offset` | 分页 |
+| `chart_of_accounts_account` | Filter by associated chart of accounts account |
+| `include_deleted` | Whether to query deleted records |
+| `last_modified_at__gte` | Incremental sync start time |
+| `last_modified_at__lte` | Incremental sync end time |
+| `limit` / `offset` | Pagination |
 
-### 8.3 银行账户字段
+### 8.3 Bank Account Fields
 
-| 字段 | 中文含义 |
+| Field | Description |
 |---|---|
-| `id` | 银行账户记录 ID |
-| `account_id` | 银行账户 UUID |
-| `name` | 账户名称 |
-| `nickname` | 账户昵称 |
-| `status` | 账户状态 |
-| `currency` | 币种 |
-| `available_balance` | 可用余额 |
-| `current_balance` | 当前余额 |
-| `institution_id` | 金融机构 ID |
-| `source` | 来源 |
-| `external_account_id` | 外部账户 ID |
+| `id` | Bank account record ID |
+| `account_id` | Bank account UUID |
+| `name` | Account name |
+| `nickname` | Account nickname |
+| `status` | Account status |
+| `currency` | Currency |
+| `available_balance` | Available balance |
+| `current_balance` | Current balance |
+| `institution_id` | Financial institution ID |
+| `source` | Source |
+| `external_account_id` | External account ID |
 | `aba_routing_number` | ABA routing number |
 | `swift_bic` | SWIFT/BIC |
-| `entity` | 实体 ID |
-| `entity_name` | 实体名称 |
-| `department` | 部门 ID |
-| `department_name` | 部门名称 |
-| `chart_of_accounts_account` | 关联会计科目 ID |
-| `chart_of_accounts_account_name` | 关联会计科目名称 |
-| `account_type` | 账户类型 |
-| `account_subtype` | 账户子类型 |
-| `account_cashflow_classification` | 现金流分类 |
-| `type_name` | 类型名称 |
-| `subtype_name` | 子类型名称 |
-| `cashflow_classification_name` | 现金流分类名称 |
-| `tag_ids` | 标签 ID 列表 |
-| `tag_group_ids` | 标签组 ID 列表 |
-| `created_at` | 创建时间 |
-| `last_modified_at` | 最后修改时间 |
-| `is_deleted` | 是否删除 |
-| `deleted_at` | 删除时间 |
+| `entity` | Entity ID |
+| `entity_name` | Entity name |
+| `department` | Department ID |
+| `department_name` | Department name |
+| `chart_of_accounts_account` | Associated chart of accounts account ID |
+| `chart_of_accounts_account_name` | Associated chart of accounts account name |
+| `account_type` | Account type |
+| `account_subtype` | Account subtype |
+| `account_cashflow_classification` | Cash flow classification |
+| `type_name` | Type name |
+| `subtype_name` | Subtype name |
+| `cashflow_classification_name` | Cash flow classification name |
+| `tag_ids` | List of tag IDs |
+| `tag_group_ids` | List of tag group IDs |
+| `created_at` | Creation time |
+| `last_modified_at` | Last modified time |
+| `is_deleted` | Whether deleted |
+| `deleted_at` | Deletion time |
 
-## 9. 总账交易与财务报表
+## 9. General Ledger Transactions and Financial Statements
 
-### 9.1 总账交易
+### 9.1 General Ledger Transactions
 
 ```http
 GET /coa/api/transaction
 ```
 
-用途：获取 chart transactions / GL transaction log。适合后台做财务流水、凭证、科目余额、交易追踪。
+Purpose: Retrieve chart transactions / GL transaction log. Suitable for the backend to handle financial flows, vouchers, account balances, and transaction tracking.
 
-常见关注字段：
+Commonly tracked fields:
 
-| 字段 | 中文含义 |
+| Field | Description |
 |---|---|
-| `id` | 交易 ID |
-| `date` / `transaction_date` | 交易日期 |
-| `account` / `account_name` / `account_number` | 科目 |
-| `debit` | 借方金额 |
-| `credit` | 贷方金额 |
-| `amount` | 金额 |
-| `currency` | 币种 |
-| `entity` / `entity_name` | 实体 |
-| `department` / `department_name` | 部门 |
-| `vendor` / `vendor_name` | 供应商/客户 |
-| `journal_entry` | 会计分录 |
-| `description` | 描述 |
-| `source` / `source_id` | 来源系统 |
-| `created_at` | 创建时间 |
-| `last_modified_at` | 最后修改时间 |
+| `id` | Transaction ID |
+| `date` / `transaction_date` | Transaction date |
+| `account` / `account_name` / `account_number` | Account |
+| `debit` | Debit amount |
+| `credit` | Credit amount |
+| `amount` | Amount |
+| `currency` | Currency |
+| `entity` / `entity_name` | Entity |
+| `department` / `department_name` | Department |
+| `vendor` / `vendor_name` | Vendor/customer |
+| `journal_entry` | Journal entry |
+| `description` | Description |
+| `source` / `source_id` | Source system |
+| `created_at` | Creation time |
+| `last_modified_at` | Last modified time |
 
-### 9.2 财务报表
+### 9.2 Financial Statements
 
-API Reference 目录中包含这些报表接口：
+The API Reference catalog includes these statement interfaces:
 
-| 报表 | 中文说明 |
+| Statement | Description |
 |---|---|
-| `GET Get Balance Sheet` | 资产负债表 |
-| `GET Get Comparative Balance Sheet` | 对比资产负债表 |
-| `GET Get Income Statement` | 利润表 |
-| `GET Get Comparative Income Statement` | 对比利润表 |
-| `GET Get Cash Flow` | 现金流量表 |
-| `GET Get Cash Flow Activity` | 现金流活动 |
-| `GET Get Trial Balance` | 试算平衡表 |
-| `GET Get General Ledger` | 总账 |
-| `GET Get Cash Basis Income Statement` | 现金制利润表 |
-| `GET Get Cash Basis Operating Statement` | 现金制经营报表 |
+| `GET Get Balance Sheet` | Balance Sheet |
+| `GET Get Comparative Balance Sheet` | Comparative Balance Sheet |
+| `GET Get Income Statement` | Income Statement |
+| `GET Get Comparative Income Statement` | Comparative Income Statement |
+| `GET Get Cash Flow` | Cash Flow Statement |
+| `GET Get Cash Flow Activity` | Cash Flow Activity |
+| `GET Get Trial Balance` | Trial Balance |
+| `GET Get General Ledger` | General Ledger |
+| `GET Get Cash Basis Income Statement` | Cash Basis Income Statement |
+| `GET Get Cash Basis Operating Statement` | Cash Basis Operating Statement |
 
-## 10. 后台对接建议
+## 10. Backend Integration Recommendations
 
-### 10.1 建议同步顺序
+### 10.1 Recommended Sync Order
 
-1. 同步基础资料：`entity`、`department`、`chart of accounts`、`vendor/customer`。
-2. 同步合同：`contracts`、`milestones`、`subscriptions`、`usage revenue`。
-3. 同步发票：`invoice` 列表和详情。
-4. 同步应付账单：`bill` 列表和详情。
-5. 同步收入交易与总账交易：`revenue-transactions`、`transaction`。
-6. 同步银行账户和银行交易，用于现金管理和对账。
+1. Sync base data: `entity`, `department`, `chart of accounts`, `vendor/customer`.
+2. Sync contracts: `contracts`, `milestones`, `subscriptions`, `usage revenue`.
+3. Sync invoices: `invoice` list and details.
+4. Sync accounts payable bills: `bill` list and details.
+5. Sync revenue transactions and general ledger transactions: `revenue-transactions`, `transaction`.
+6. Sync bank accounts and bank transactions, for cash management and reconciliation.
 
-### 10.2 建议入库主键
+### 10.2 Recommended Primary Keys for Storage
 
-| 数据 | 主键建议 |
+| Data | Primary Key Recommendation |
 |---|---|
-| 合同 | `contract.id` |
-| 发票 | `invoice.id`，同时保留 `invoice_number` |
-| 发票行 | `invoice.lines[].id` |
-| 供应商/客户 | `vendor.id`，同时保留 `external_id` |
-| 应付账单 | `bill.id`，同时保留 `bill_number` |
-| 应付账单行 | `bill.lines[].id` |
-| 应付账单付款 | `bill.payments[].id` |
-| 银行账户 | `account.id`，同时保留 `account_id` UUID |
-| 总账交易 | `transaction.id` |
+| Contracts | `contract.id` |
+| Invoices | `invoice.id`, also retain `invoice_number` |
+| Invoice Lines | `invoice.lines[].id` |
+| Vendor/Customer | `vendor.id`, also retain `external_id` |
+| Accounts Payable Bills | `bill.id`, also retain `bill_number` |
+| Accounts Payable Bill Lines | `bill.lines[].id` |
+| Accounts Payable Bill Payments | `bill.payments[].id` |
+| Bank Accounts | `account.id`, also retain `account_id` UUID |
+| General Ledger Transactions | `transaction.id` |
 
-### 10.3 增量同步策略
+### 10.3 Incremental Sync Strategy
 
-推荐每类数据维护一个同步游标：
+It is recommended to maintain a sync cursor for each data type:
 
 ```text
 last_successful_sync_at
 ```
 
-同步时：
+When syncing:
 
 ```text
 ?last_modified_at__gte=<last_successful_sync_at>&limit=100&offset=0
 ```
 
-处理删除数据时：
+When handling deleted data:
 
 ```text
 ?include_deleted=true&last_modified_at__gte=<last_successful_sync_at>&limit=100&offset=0
 ```
 
-### 10.4 注意事项
+### 10.4 Notes
 
-| 注意点 | 说明 |
+| Note | Description |
 |---|---|
-| 删除数据 | `include_deleted=true` 通常只返回删除记录，不返回 active 记录 |
-| 字段为空 | 日期、金额、外部系统字段、Stripe 字段都可能为空 |
-| 币种 | 多币种场景要同时保存 `currency`、`exchange_rate`、`exchange_rate_book` |
-| 发票和合同关系 | 发票字段里有 `contract`、`contract_name`，可关联合同 |
-| 发票和收入关系 | 发票字段里有 `revenue_transactions`，可关联收入确认明细 |
-| 账单和供应商关系 | Bill 字段里有 `vendor`、`vendor_name` |
-| 会计分录 | 发票、Bill、收入交易、总账交易都会关联 `journal_entry` |
-| 列表与详情差异 | 列表字段可能少于详情字段；重要业务对象建议补调详情接口 |
+| Deleted data | `include_deleted=true` usually returns only deleted records, not active records |
+| Empty fields | Dates, amounts, external system fields, and Stripe fields may all be empty |
+| Currency | In multi-currency scenarios, save `currency`, `exchange_rate`, `exchange_rate_book` together |
+| Invoice-contract relationship | The invoice fields include `contract`, `contract_name`, which can be linked to a contract |
+| Invoice-revenue relationship | The invoice fields include `revenue_transactions`, which can be linked to revenue recognition details |
+| Bill-vendor relationship | The Bill fields include `vendor`, `vendor_name` |
+| Journal entries | Invoices, Bills, revenue transactions, and general ledger transactions all associate with `journal_entry` |
+| List vs detail differences | List fields may be fewer than detail fields; for important business objects, it is recommended to additionally call the detail interface |
 
-## 11. 资料来源
+## 11. References
 
-- API Reference 总目录：https://docs.campfire.ai/api-reference
-- 文档索引：https://docs.campfire.ai/llms.txt
-- List Contracts：https://docs.campfire.ai/api-reference/revenue-recognition/list-contracts
-- List Invoices：https://docs.campfire.ai/api-reference/accounts-receivable/list-invoices
-- List Vendors：https://docs.campfire.ai/api-reference/company-objects/list-vendors
-- List Accounting Bills：https://docs.campfire.ai/api-reference/accounts-payable/list-accounting-bills
-- Retrieve Accounting Bill：https://docs.campfire.ai/api-reference/accounts-payable/retrieve-accounting-bill
-- List Bank Accounts：https://docs.campfire.ai/api-reference/cash-management/list-bank-accounts
-
+- API Reference main catalog: https://docs.campfire.ai/api-reference
+- Documentation index: https://docs.campfire.ai/llms.txt
+- List Contracts: https://docs.campfire.ai/api-reference/revenue-recognition/list-contracts
+- List Invoices: https://docs.campfire.ai/api-reference/accounts-receivable/list-invoices
+- List Vendors: https://docs.campfire.ai/api-reference/company-objects/list-vendors
+- List Accounting Bills: https://docs.campfire.ai/api-reference/accounts-payable/list-accounting-bills
+- Retrieve Accounting Bill: https://docs.campfire.ai/api-reference/accounts-payable/retrieve-accounting-bill
+- List Bank Accounts: https://docs.campfire.ai/api-reference/cash-management/list-bank-accounts

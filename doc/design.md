@@ -1,39 +1,41 @@
 # Campfire Finance Invoice API
 
-对接 Campfire ERP 财务数据的一个最小切片：用 DynamoDB 建模供应商与发票，通过一个
-Lambda + API Gateway HTTP API 暴露「按 `supplier_id` 查询该供应商所有发票」的接口；
-另有一个 EventBridge 定时触发的同步 Lambda，把 ERP 数据增量灌进表里，并把 ERP 原文归档到 S3。
-全部资源由 AWS SAM 定义、一键部署。
+A minimal slice for integrating with Campfire ERP finance data: model suppliers and invoices
+with DynamoDB, and expose a "query all invoices for a given `supplier_id`" endpoint via a single
+Lambda + API Gateway HTTP API; plus an EventBridge-scheduled sync Lambda that incrementally feeds
+ERP data into the tables and archives the ERP raw payloads to S3.
+All resources are defined and deployed in one shot by AWS SAM.
 
-> 入职前练习，重点是工程思路与代码习惯，而非功能堆砌。
+> A pre-onboarding exercise; the focus is engineering judgment and coding habits, not feature stacking.
 
 ---
 
 ## What it does
 
-一个只读查询接口：
+A read-only query endpoint:
 
 ```
 GET /invoices?supplier_id=SUP001
 ```
 
-返回该供应商的所有发票（JSON）。查不到供应商或供应商无发票时返回 `200 + 空列表`，
-而非 404 —— 空结果是正常业务态。
+Returns all invoices for that supplier (JSON). When the supplier is not found or has no invoices,
+it returns `200 + empty list` rather than 404 — an empty result is a normal business state.
 
-外加一条**数据进表的链路**：定时触发的同步 Lambda 从 ERP（当前为 mock）增量拉取
-供应商与发票，先把 ERP 原文归档到 S3，再通过 SQS 异步投影到业务查询表，供查询接口读取。
+Plus a **pipeline that gets data into the tables**: a scheduled sync Lambda incrementally pulls
+suppliers and invoices from the ERP (currently a mock), first archives the ERP raw payloads to S3,
+then asynchronously projects them into the business query table via SQS for the query endpoint to read.
 
 ## Architecture
 
 ```
-浏览器 / curl
+Browser / curl
      │  GET /invoices?supplier_id=xxx
      ▼
-API Gateway HTTP API ──► Lambda 查询 ───────────────► CampfireFinance (查询投影)
+API Gateway HTTP API ──► Query Lambda ───────────────► CampfireFinance (query projection)
         │                                                   ▲
         │ GET /files/{file_id}/download-url                 │ raw_file_id
         ▼                                                   │
-    File Lambda ───────► FileMetadata ───────► S3 原文归档 ◄─┘
+    File Lambda ───────► FileMetadata ───────► S3 raw archive ◄─┘
                                                               ▲
 EventBridge ──► Sync/Ingest Lambda ──► ErpFetcher ──► S3 + FileMetadata + SyncState
                                       │
@@ -43,160 +45,161 @@ EventBridge ──► Sync/Ingest Lambda ──► ErpFetcher ──► S3 + Fil
                                                         └──► SyncState page status
 ```
 
-- **HTTP API**（非 REST API）：更便宜、更快、配置更简单，本场景不需要 REST 的高级特性。
-- **查询 Lambda**：单函数，handler 保持瘦（解析入参 / 调查询 / 组装响应分层），最小 IAM 权限（只读）。
-- **同步 Lambda（Ingest）**：EventBridge 定时触发，只负责增量拉取、原文归档、写 FileMetadata/SyncState、投递 SQS。
-- **投影 Lambda（ProjectRaw）**：SQS 触发，从 S3 原文 page 映射出供应商/发票摘要，幂等写入业务表。
-- **文件模块**：`src/files/` 是共享模块，统一管理 `file_id -> S3 bucket/key` 元数据和加签 URL。
-- **DynamoDB**：三张表分离职责：业务查询表、文件元数据表、同步状态表；均为 `PAY_PER_REQUEST`。
-- **运行时**：Lambda `nodejs20.x` + arm64，SAM `BuildMethod: esbuild` 直接编译打包 TypeScript。
-- **SDK**：AWS SDK v3，`@aws-sdk/lib-dynamodb` 的 `DynamoDBDocumentClient`（共享单例，见 `src/shared/dynamo.ts`）。
-- **可观测性**：结构化 JSON 日志、CloudWatch EMF 业务指标、Lambda X-Ray tracing、
-  CloudWatch Logs 保留期与基础告警都由代码和 SAM 模板显式定义。
+- **HTTP API** (not REST API): cheaper, faster, simpler to configure; this scenario does not need REST's advanced features.
+- **Query Lambda**: single function, handler kept thin (parse input / call query / assemble response are separated), least-privilege IAM (read-only).
+- **Sync Lambda (Ingest)**: EventBridge-scheduled, responsible only for incremental fetch, raw archiving, writing FileMetadata/SyncState, and enqueueing SQS.
+- **Projection Lambda (ProjectRaw)**: SQS-triggered, maps supplier/invoice summaries from the S3 raw page and idempotently writes them into the business table.
+- **File module**: `src/files/` is a shared module that uniformly manages `file_id -> S3 bucket/key` metadata and signed URLs.
+- **DynamoDB**: three tables with separated responsibilities: the business query table, the file metadata table, and the sync state table; all `PAY_PER_REQUEST`.
+- **Runtime**: Lambda `nodejs20.x` + arm64, SAM `BuildMethod: esbuild` compiles and bundles TypeScript directly.
+- **SDK**: AWS SDK v3, `@aws-sdk/lib-dynamodb`'s `DynamoDBDocumentClient` (shared singleton, see `src/shared/dynamo.ts`).
+- **Observability**: structured JSON logging, CloudWatch EMF business metrics, Lambda X-Ray tracing,
+  CloudWatch Logs retention and basic alarms — all explicitly defined in code and the SAM template.
 
-## ERP 数据同步（Sync）
+## ERP Data Sync (Sync)
 
-原始查询切片缺了关键一环：**数据怎么进表**。手动 seed 只能演示，不能反映真实场景下
-「ERP 持续产生数据、查询服务需要保持同步」的工程现实。这条链路把这一环补齐，也是
-体现系统设计取舍的地方。
+The original query slice missed a key link: **how data gets into the tables**. Manual seeding can only
+demonstrate; it does not reflect the engineering reality where "the ERP continuously produces data and
+the query service needs to stay in sync." This pipeline fills that link, and it is also where
+system-design trade-offs show.
 
-**设计要点：**
+**Design highlights:**
 
-- **抽象数据来源**：同步 Lambda 把 ERP 访问抽象成 `ErpFetcher` 接口。默认注入
-  `MockErpFetcher`（读 `src/sync-erp/erp_snapshot.json`）；另有 `RandomErpFetcher` 每轮现造随机供应商/
-  发票/tombstone（部署时 `--erp-source random` 切换，验证增量与投影在变化数据下的行为）；
-  真实实现 `HttpErpFetcher` 留了骨架注释。三者满足同一接口，由 composition root 按需选择。
-  题目明确「不需要真接入 Campfire」，这样既满足要求，又让未来接真实 API 时无侵入替换。
-- **增量游标**：`SyncState` 表里存一条同步游标（`sync_key=CURSOR#<entity>`，含 `last_successful_sync_at`）。
-  每次同步读出游标，用 `last_modified_at__gte` 增量翻页拉取，只取上次之后变更的记录，避免全量重扫。
-- **原文归档**：Ingest 按 ERP page 归档原始响应到 S3，文件元数据写入独立 `FileMetadata` 表；
-  供应商/发票摘要只保存 `raw_file_id`，不暴露 bucket/key。
-- **同步运行状态**：每次定时任务写一条独立 `SyncState` 表记录，先 `RUNNING`，
-  Ingest 入队完成后 `QUEUED`；待该 run 全部 page 投影成功转 `PROJECTED`，
-  有 page 进 DLQ 则停在 `PARTIAL_FAILED`；Ingest 自身失败为 `FAILED`。
-  ProjectRaw 还会为每个 page 写 `PROJECTED` / `FAILED` 状态。
-- **异步投影**：raw page 进入 SQS，ProjectRaw 从 S3 读取原文再写 `CampfireFinance`。
-  单页失败只影响该 page，可由 SQS 重试 / DLQ 接管。
-- **顺序无关、可重放的幂等写**：active 投影与 deleted 投影走同一条 standard SQS 队列，
-  standard SQS **不保证投递顺序**——一条晚到的「活跃 upsert」若直接覆盖，会把已删除发票复活。
-  因此 ProjectRaw 写 `CampfireFinance` 用 **`last_modified_at` 版本守卫的条件写**
-  （`ConditionExpression`）：只有传入记录的 `last_modified_at >= 表中已存的` 才覆盖，
-  过期写入被拒当 no-op。这样投影与 SQS 顺序无关、重复投递结果一致，删票不会复活。
-- **软删除（tombstone）**：ERP 侧删除的记录通过 `include_deleted` 拉回，写入 tombstone 标记
-  （含 `last_modified_at`，参与上面的版本守卫），而非物理删除，保留审计痕迹；
-  查询接口会过滤 `is_deleted=true` 的记录，不把软删除发票返回给调用方。
-- **游标推进边界（避免丢数据）**：游标**不在入队那一刻推进**。若入队即推进，而某个 page
-  耗尽 SQS 重试进了 DLQ，游标已越过这些记录、下轮又不回源 ERP，数据就永久漏了。
-  正确做法：Ingest 入队后只把候选游标记在 `RUN#` 上、状态置 `QUEUED`；
-  待该 run 全部 page `PROJECTED` 后，才把候选游标提升为真正的 `CURSOR#`。
-  任一 page 进 DLQ → 游标原地不动，下轮从 ERP 安全重拉（重放安全，靠上面的版本守卫）。
-  游标写入本身前向单调（条件写），并发/乱序的旧候选游标无法让它回退。
-- **同步频率**：由 SAM 参数 `SyncSchedule` 控制，默认 `rate(1 hour)`。
+- **Abstract the data source**: the sync Lambda abstracts ERP access into an `ErpFetcher` interface. By default it injects
+  `MockErpFetcher` (reads `src/sync-erp/erp_snapshot.json`); there is also a `RandomErpFetcher` that generates random suppliers/
+  invoices/tombstones each round (switch with `--erp-source random` at deploy time, to verify incremental and projection behavior under changing data);
+  the real implementation `HttpErpFetcher` is left as a skeleton comment. All three satisfy the same interface and are chosen by the composition root as needed.
+  The problem statement explicitly says "no need to really integrate with Campfire," so this both meets the requirement and allows a non-invasive swap when a real API is connected later.
+- **Incremental cursor**: the `SyncState` table stores a sync cursor (`sync_key=CURSOR#<entity>`, containing `last_successful_sync_at`).
+  Each sync reads the cursor and uses `last_modified_at__gte` to incrementally page through, fetching only records changed since last time, avoiding a full rescan.
+- **Raw archiving**: Ingest archives the raw response to S3 per ERP page, and writes file metadata into the separate `FileMetadata` table;
+  supplier/invoice summaries only keep `raw_file_id` and never expose bucket/key.
+- **Sync run status**: each scheduled task writes a separate `SyncState` table record, starting at `RUNNING`,
+  becoming `QUEUED` once Ingest finishes enqueueing; once all pages of that run project successfully it turns `PROJECTED`,
+  and if a page goes to the DLQ it stops at `PARTIAL_FAILED`; an Ingest failure itself is `FAILED`.
+  ProjectRaw also writes a `PROJECTED` / `FAILED` status for each page.
+- **Async projection**: a raw page enters SQS, and ProjectRaw reads the raw content from S3 then writes `CampfireFinance`.
+  A single page failure affects only that page, and can be handled by SQS retry / DLQ.
+- **Order-independent, replayable idempotent writes**: active projection and deleted projection go through the same standard SQS queue,
+  and standard SQS **does not guarantee delivery order** — a late-arriving "active upsert" that directly overwrites would resurrect a deleted invoice.
+  Therefore ProjectRaw writes `CampfireFinance` with a **`last_modified_at` version-guarded conditional write**
+  (`ConditionExpression`): only when the incoming record's `last_modified_at >= the one stored in the table` does it overwrite,
+  and stale writes are rejected as no-ops. This makes projection independent of SQS order, idempotent across duplicate deliveries, and a deleted invoice will not be resurrected.
+- **Soft delete (tombstone)**: records deleted on the ERP side are pulled back via `include_deleted` and written as a tombstone marker
+  (containing `last_modified_at`, which participates in the version guard above), rather than physically deleted, preserving an audit trail;
+  the query endpoint filters out `is_deleted=true` records and does not return soft-deleted invoices to the caller.
+- **Cursor advancement boundary (avoid data loss)**: the cursor **is not advanced at the moment of enqueueing**. If it were advanced on enqueue, and some page
+  exhausted its SQS retries and went to the DLQ, the cursor would already have passed those records and the next round would not go back to the ERP, so data would be permanently missed.
+  The correct approach: after enqueueing, Ingest only records the candidate cursor on `RUN#` and sets the status to `QUEUED`;
+  only after all pages of that run are `PROJECTED` does it promote the candidate cursor to a real `CURSOR#`.
+  Any page going to the DLQ → the cursor stays put, and the next round safely re-pulls from the ERP (replay-safe, thanks to the version guard above).
+  The `CURSOR#` write itself is forward-monotonic (conditional write); a concurrent/out-of-order stale candidate cursor cannot roll it back.
+- **Sync frequency**: controlled by the SAM parameter `SyncSchedule`, defaulting to `rate(1 hour)`.
 
-部署后可手动 invoke 同步函数触发一次同步做演示（函数名见 Outputs 的 `SyncFunctionName`）：
+After deployment you can manually invoke the sync function to trigger one sync for a demo (the function name is in the Outputs `SyncFunctionName`):
 
 ```bash
 aws lambda invoke --function-name <SyncFunctionName> /dev/stdout
 ```
 
-本地不依赖 AWS 也能先调试同步链路。脚本复用生产 Ingest + Projector 逻辑，
-只把 DynamoDB/S3/SQS 换成本地 JSON/文件/内存队列，便于验证游标、入队、投影、tombstone、日志与指标：
+You can also debug the sync pipeline locally without depending on AWS. The script reuses the production Ingest + Projector logic,
+only swapping DynamoDB/S3/SQS for local JSON/files/in-memory queue, making it easy to verify the cursor, enqueueing, projection, tombstones, logging, and metrics:
 
 ```bash
-# 跑一次同步，三组本地表写到 .local/sync-state.json
-# ERP 原文 page 写到 .local/raw/raw/erp/...
+# Run one sync; the three local tables are written to .local/sync-state.json
+# ERP raw pages are written to .local/raw/raw/erp/...
 npm run sync:local
 
-# 模拟 EventBridge 定时触发，每 10 秒跑一次
+# Simulate an EventBridge schedule, running once every 10 seconds
 npm run sync:local:watch -- --every 10
 ```
 
-第一次运行会归档 6 个 raw page，投递 6 条本地队列消息，投影出 3 个供应商、5 张发票、
-1 条 tombstone，并写入 sync run + page 状态。本地脚本在 `service.run()` 后同步消费队列做投影，
-所有 page 投影成功后游标才被提升（与生产「投影确认后才推进」一致）；
-第二次运行因游标已推进，增量数量应为 0。`.local/` 是本地调试状态目录，已加入 `.gitignore`。
+The first run archives 6 raw pages, delivers 6 local queue messages, projects 3 suppliers, 5 invoices,
+and 1 tombstone, and writes the sync run + page statuses. The local script consumes the queue synchronously after `service.run()` to do the projection,
+and the cursor is only promoted after all pages project successfully (consistent with production's "advance only after projection is confirmed");
+the second run shows an incremental count of 0 because the cursor has already advanced. `.local/` is the local debug state directory and is added to `.gitignore`.
 
 ## DynamoDB data model
 
-三张 DynamoDB 表分离职责。
+Three DynamoDB tables with separated responsibilities.
 
-### CampfireFinance 业务查询表
+### CampfireFinance business query table
 
-`CampfireFinance` 使用复合主键 `PK` + `SK`（均为 String）。供应商元数据与它的发票
-**共置在同一分区**，核心查询退化为一次主键 `Query`。
+`CampfireFinance` uses a composite primary key `PK` + `SK` (both String). The supplier metadata and its invoices
+are **co-located in the same partition**, so the core query degenerates into a single primary-key `Query`.
 
-| 实体 | PK | SK | 关键属性 |
+| Entity | PK | SK | Key attributes |
 |------|----|----|---------|
-| 供应商 | `SUPPLIER#<supplier_id>` | `METADATA` | name, email, phone, tax_id |
-| 发票 | `SUPPLIER#<supplier_id>` | `INVOICE#<issue_date>#<invoice_id>` | amount, currency, issue_date, status |
+| Supplier | `SUPPLIER#<supplier_id>` | `METADATA` | name, email, phone, tax_id |
+| Invoice | `SUPPLIER#<supplier_id>` | `INVOICE#<issue_date>#<invoice_id>` | amount, currency, issue_date, status |
 
-### FileMetadata 文件元数据表
+### FileMetadata file metadata table
 
-| 主键 | 关键属性 |
+| Primary key | Key attributes |
 |------|---------|
 | `file_id` | bucket, key, sha256, content_type, size_bytes, sync_run_id |
 
-### SyncState 同步状态表
+### SyncState sync state table
 
-| 主键 `sync_key` | 用途 | 关键属性 |
+| Primary key `sync_key` | Purpose | Key attributes |
 |-----------------|------|---------|
-| `CURSOR#<entity>` | 同步游标 | last_successful_sync_at |
-| `RUN#<sync_run_id>` | 定时任务运行记录 | status, cursor_from, cursor_to, counts, error |
+| `CURSOR#<entity>` | Sync cursor | last_successful_sync_at |
+| `RUN#<sync_run_id>` | Scheduled task run record | status, cursor_from, cursor_to, counts, error |
 
-核心查询：
+Core query:
 
 ```
 KeyConditionExpression:
     PK = "SUPPLIER#<supplier_id>" AND begins_with(SK, "INVOICE#")
 ```
 
-SK 里嵌入零填充的 `issue_date`，发票天然按日期有序，也为未来「按日期范围查询」
-预留零改造空间。完整设计与 GSI 取舍见 [`doc/data-model.md`](doc/data-model.md)。
+The SK embeds a zero-padded `issue_date`, so invoices are naturally ordered by date, and it also
+reserves zero-rework room for a future "query by date range." For the full design and GSI trade-offs see [`doc/data-model.md`](doc/data-model.md).
 
 ## API
 
-**请求**
+**Request**
 
-| 参数 | 位置 | 必填 | 说明 |
+| Parameter | Location | Required | Description |
 |------|------|------|------|
-| `supplier_id` | query string | 是 | 供应商 ID，如 `SUP001`；允许字母、数字、下划线、连字符，最长 64 位 |
-| `limit` | query string | 否 | 每页发票数，整数 `[1, 100]`，缺省 `25`；越界或非整数返回 `400` |
-| `cursor` | query string | 否 | 上一页响应的 `next_cursor`，用于取下一页；首页不传。不透明 token（内部是 DynamoDB `LastEvaluatedKey` 的 base64url 编码），非法 cursor 返回 `400` |
+| `supplier_id` | query string | Yes | Supplier ID, e.g. `SUP001`; allows letters, digits, underscores, hyphens, up to 64 chars |
+| `limit` | query string | No | Invoices per page, integer `[1, 100]`, default `25`; out of range or non-integer returns `400` |
+| `cursor` | query string | No | The previous page's `next_cursor`, used to fetch the next page; not passed for the first page. An opaque token (internally the base64url encoding of DynamoDB's `LastEvaluatedKey`); an invalid cursor returns `400` |
 
-> **服务端分页（真分页，非内存切片）**：单次请求用 DynamoDB 原生 `Limit` 只取一页，
-> 用 `ExclusiveStartKey` / `LastEvaluatedKey` 续页，不会把整个供应商分区读进 Lambda 内存。
-> 游标对调用方不透明——内部主键结构被 base64url 包起来，调用方不该解析或构造它，只需把
-> `next_cursor` 原样回传。`begins_with(SK, "INVOICE#")` 是 key condition 而非 filter，
-> 所以 `Limit` 精确计发票行、不会被 `METADATA` 行稀释。
+> **Server-side pagination (real pagination, not in-memory slicing)**: a single request uses DynamoDB's native `Limit` to fetch only one page,
+> and continues with `ExclusiveStartKey` / `LastEvaluatedKey`, never reading the entire supplier partition into Lambda memory.
+> The cursor is opaque to the caller — the internal primary-key structure is wrapped in base64url, the caller should not parse or construct it, and only needs to pass
+> `next_cursor` back as-is. `begins_with(SK, "INVOICE#")` is a key condition rather than a filter,
+> so `Limit` counts invoice rows precisely and is not diluted by the `METADATA` row.
 
-**响应**
+**Response**
 
-| 状态码 | 场景 | body |
+| Status code | Scenario | body |
 |--------|------|------|
-| `200` | 查询成功（含空结果） | `{ supplier_id, count, invoices: [...], next_cursor }` |
-| `400` | 缺少/非法 `supplier_id`、非法 `limit`、非法 `cursor` | `{ error }` |
-| `500` | 未预期的服务端异常 | `{ error }`（不泄露内部细节） |
+| `200` | Query succeeded (including empty results) | `{ supplier_id, count, invoices: [...], next_cursor }` |
+| `400` | Missing/invalid `supplier_id`, invalid `limit`, invalid `cursor` | `{ error }` |
+| `500` | Unexpected server-side exception | `{ error }` (does not leak internal details) |
 
-> `count` 是**本页**发票数，不是全量总数——服务端分页下不预先统计总数（避免额外全表扫描）。
-> `next_cursor` 为不透明字符串表示「还有下一页」，为 `null` 表示「已到末页」。
+> `count` is the number of invoices on **this page**, not the total — server-side pagination does not precompute a total (avoiding an extra full table scan).
+> `next_cursor` is an opaque string indicating "there is a next page"; `null` means "the last page has been reached."
 
-所有 HTTP API 路由都需要统一访问 key：
+All HTTP API routes require a uniform access key:
 
 ```
 x-api-key: <ApiAccessKey>
 ```
 
-内部追溯接口：
+Internal traceability endpoint:
 
 ```
 GET /files/{file_id}/download-url
 ```
 
-HTTP API 挂了默认 Lambda authorizer：请求必须带 `x-api-key` 头，值与部署时写入 SSM 的
-`ApiAccessKey` 一致才放行；缺失或不匹配返回 `401`。生产环境应替换为 Cognito/JWT/IAM
-等用户级鉴权，这里用统一高熵 key 先把发票查询、运维接口和原文下载全部收口。
+The HTTP API has a default Lambda authorizer attached: a request must carry the `x-api-key` header, and only when its value matches the
+`ApiAccessKey` written to SSM at deploy time is it allowed; missing or mismatched returns `401`. In production this should be replaced with user-level
+authentication such as Cognito/JWT/IAM; here a uniform high-entropy key is used to first lock down invoice queries, the ops endpoints, and raw downloads.
 
-返回短期有效的 S3 presigned URL：
+Returns a short-lived S3 presigned URL:
 
 ```json
 {
@@ -206,20 +209,20 @@ HTTP API 挂了默认 Lambda authorizer：请求必须带 `x-api-key` 头，值�
 }
 ```
 
-运维台同步记录接口：
+Ops console sync-record endpoints:
 
 ```
 GET /sync-runs
 GET /sync-runs/{sync_run_id}/raw-files
-GET /app-logs        # 实时穿透 CloudWatch Logs Insights，不做二次存储
+GET /app-logs        # Live passthrough to CloudWatch Logs Insights, no secondary storage
 ```
 
-前端在“定时任务执行记录”里点击某次 run 的“原文数据”，会先调用
-`/sync-runs/{sync_run_id}/raw-files` 列出该次同步归档的 raw page；点击“下载”后再调用
-`/files/{file_id}/download-url` 获取 S3 presigned URL。远程环境下前端需要在“设置”页输入
-部署脚本生成/传入的 API access key；key 不再编译进 Vite 静态产物。
+When the frontend clicks "raw data" for a run in the "Scheduled task run records," it first calls
+`/sync-runs/{sync_run_id}/raw-files` to list the raw pages archived by that sync; after clicking "download" it then calls
+`/files/{file_id}/download-url` to get the S3 presigned URL. In a remote environment the frontend needs to enter, on the "Settings" page,
+the API access key generated/passed in by the deploy script; the key is no longer compiled into the Vite static build.
 
-成功响应示例：
+Success response example:
 
 ```json
 {
@@ -241,145 +244,145 @@ GET /app-logs        # 实时穿透 CloudWatch Logs Insights，不做二次存�
 }
 ```
 
-取下一页：把上一页响应里的 `next_cursor` 作为 `cursor` 回传（`next_cursor=null` 时即末页，无需再请求）：
+Fetch the next page: pass the previous page's `next_cursor` back as `cursor` (when `next_cursor=null` it is the last page, no further request needed):
 
 ```
-GET /invoices?supplier_id=SUP001&limit=25&cursor=<上一页的 next_cursor>
+GET /invoices?supplier_id=SUP001&limit=25&cursor=<previous page's next_cursor>
 ```
 
-> `amount` 是**字符串**：JS 没有 `Decimal` 类型，`DynamoDBDocumentClient` 默认把 Number
-> 解码为 JS `number`（IEEE-754 双精度浮点）会损失精度。所以金额改为**以 String 属性存储、
-> String 输出**，端到端不经过浮点。消费方若要做数值运算需自行解析（`parseFloat` /
-> decimal 库）。前端契约不变（`amount` 仍是 string）。这是精度优先的有意取舍。
+> `amount` is a **string**: JS has no `Decimal` type, and `DynamoDBDocumentClient` by default decodes Number
+> into a JS `number` (IEEE-754 double-precision float), which loses precision. So amounts are changed to **store as a String attribute and
+> output as String**, never passing through a float end to end. Consumers that need numeric computation must parse it themselves (`parseFloat` /
+> a decimal library). The frontend contract is unchanged (`amount` is still a string). This is a deliberate precision-first trade-off.
 
-**Live endpoint**（已部署，us-east-1）
+**Live endpoint** (deployed, us-east-1)
 
 ```bash
-# API（所有路由需带 x-api-key 头）
+# API (all routes require the x-api-key header)
 curl -H "x-api-key: <ApiAccessKey>" \
   "https://s1jexjtswb.execute-api.us-east-1.amazonaws.com/invoices?supplier_id=SUP001"
 
-# 前端（私有 S3 + CloudFront）
+# Frontend (private S3 + CloudFront)
 https://d12yyb8xlbbkz6.cloudfront.net
 ```
 
-> `<ApiAccessKey>` 是部署时传入的高熵 key，存于 SSM，不入库；前端在「设置」页填入同一个 key。
-> 重新部署后地址若变化，从 `Outputs` 的 `ApiBaseUrl` / `WebUrl` 取最新值
-> （或 `sam list stack-outputs --stack-name campfire-finance`）。
+> `<ApiAccessKey>` is the high-entropy key passed in at deploy time, stored in SSM, not committed; the frontend enters the same key on the "Settings" page.
+> If the address changes after a redeploy, take the latest value from the `Outputs` `ApiBaseUrl` / `WebUrl`
+> (or `sam list stack-outputs --stack-name campfire-finance`).
 
 ## Deploy
 
-前提：已安装 [AWS SAM CLI](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html)
-和 Node.js 20，并配置好 AWS 凭证（`aws configure`）。`samconfig.toml` 已预置 stack 名、
-region 等参数，首次部署无需 `--guided`。
+Prerequisites: [AWS SAM CLI](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html)
+and Node.js 20 are installed, and AWS credentials are configured (`aws configure`). `samconfig.toml` already has the stack name,
+region, and other parameters preset, so the first deploy does not need `--guided`.
 
 ```bash
-# 1. 安装依赖（esbuild 等构建期依赖）
+# 1. Install dependencies (build-time deps such as esbuild)
 npm install
 
-# 2. 一键初始化 AWS 资源并把远程 API 写入前端配置
+# 2. Initialize AWS resources in one shot and write the remote API into the frontend config
 npm run aws:init -- --seed --sync-once
 ```
 
-CORS 默认允许 `http://localhost:5173`（本地 Vite dev）。部署到生产时通过参数覆盖：
+CORS allows `http://localhost:5173` by default (local Vite dev). When deploying to production, override via a parameter:
 
 ```bash
 npm run aws:init -- --cors-origin https://your-frontend.example
 ```
 
-同步频率也可通过参数覆盖：
+The sync frequency can also be overridden via a parameter:
 
 ```bash
 npm run aws:init -- --sync-schedule "rate(15 minutes)"
 ```
 
-日志保留天数也可覆盖，避免 CloudWatch Logs 无限增长：
+Log retention days can also be overridden, to avoid unbounded CloudWatch Logs growth:
 
 ```bash
 npm run aws:init -- --log-retention-days 7
 ```
 
-同步数据来源可在 `mock`（读本地 seed 快照，默认）与 `random`（每轮现造随机供应商/发票/tombstone）之间切换：
+The sync data source can be switched between `mock` (reads the local seed snapshot, default) and `random` (generates random suppliers/invoices/tombstones each round):
 
 ```bash
 npm run aws:init -- --erp-source random --sync-once
 ```
 
-初始化脚本会完成这些事：
+The init script does the following:
 
-- 检查 `node` / `npm` / `aws` / `sam` 是否可用。
-- 安装根目录和 `web/` 依赖。
-- 生成或使用 `--api-key`，传给 SAM 的 `ApiAccessKey` 参数。
-- 可选使用 `--alarm-email` 给 CloudWatch alarm 创建邮件订阅。
-- 可选使用 `--erp-source random` 把同步 Lambda 的数据来源切到随机生成器（默认 `mock` 读 seed）。
-- `sam build` + `sam deploy`。
-- 读取 `ApiBaseUrl` / `TableName` / `SyncFunctionName` 等 stack outputs。
-- 写入 `web/.env.local`：
+- Checks that `node` / `npm` / `aws` / `sam` are available.
+- Installs root and `web/` dependencies.
+- Generates or uses `--api-key`, passing it to SAM's `ApiAccessKey` parameter.
+- Optionally uses `--alarm-email` to create an email subscription for the CloudWatch alarm.
+- Optionally uses `--erp-source random` to switch the sync Lambda's data source to the random generator (default `mock` reads seed).
+- `sam build` + `sam deploy`.
+- Reads stack outputs such as `ApiBaseUrl` / `TableName` / `SyncFunctionName`.
+- Writes `web/.env.local`:
 
 ```bash
 VITE_API_BASE_URL=https://<api-id>.execute-api.<region>.amazonaws.com
 ```
 
-- `--seed` 会把 `seed/seed_data.json` 灌进远程 DynamoDB 业务表。
-- `--sync-once` 会手动 invoke 一次同步 Lambda。
+- `--seed` loads `seed/seed_data.json` into the remote DynamoDB business table.
+- `--sync-once` manually invokes the sync Lambda once.
 
-如果 AWS 资源已存在，只想刷新前端远程 API 配置：
+If the AWS resources already exist and you only want to refresh the frontend's remote API config:
 
 ```bash
 npm run aws:init -- --skip-deploy
 ```
 
-所有 HTTP API 路由走 Lambda authorizer 鉴权，部署时必须传入一个高熵随机 key；模板会把它写进
-SSM，运行时由 authorizer 读取并与请求头 `x-api-key` 比对（详见下方 Security）：
+All HTTP API routes go through Lambda authorizer authentication, and a high-entropy random key must be passed in at deploy time; the template writes it into
+SSM, and at runtime the authorizer reads it and compares it against the request header `x-api-key` (see Security below):
 
 ```bash
 sam deploy --parameter-overrides ApiAccessKey="$(openssl rand -hex 32)"
 ```
 
-### 前端部署到 S3 + CloudFront（可选）
+### Deploy the frontend to S3 + CloudFront (optional)
 
-`web/` 是纯静态 Vite 站点，构建产物可托管在 S3 + CloudFront 上。模板已声明
-**私有 `WebBucket` + CloudFront(OAC) `WebDistribution`**：bucket 完全私有（不开公读、
-不开静态网站托管），只有该 distribution 能通过 OAC 读取；HTTPS、CDN 缓存、SPA 路由兜底
-（403/404 → `index.html`）都由 CloudFront 承担。CloudFront 域名已自动加入 HTTP API 的
-CORS 允许源，浏览器请求不会被拦。
+`web/` is a pure static Vite site, and the build output can be hosted on S3 + CloudFront. The template already declares
+**a private `WebBucket` + CloudFront(OAC) `WebDistribution`**: the bucket is fully private (no public read,
+no static website hosting), and only that distribution can read it via OAC; HTTPS, CDN caching, and the SPA routing fallback
+(403/404 → `index.html`) are all handled by CloudFront. The CloudFront domain is automatically added to the HTTP API's
+CORS allowed origins, so browser requests are not blocked.
 
-注意 `VITE_API_BASE_URL` 是**构建期**注入的，必须先拿到 stack outputs 再构建：
+Note that `VITE_API_BASE_URL` is injected at **build time**, so you must get the stack outputs before building:
 
 ```bash
-# 1. 部署后取 outputs（含 ApiBaseUrl / WebBucketName / WebDistributionId / WebUrl）
+# 1. After deploy, get the outputs (including ApiBaseUrl / WebBucketName / WebDistributionId / WebUrl)
 sam list stack-outputs --stack-name <stack-name>
 
-# 2. 用真实 API URL 构建前端（写进 web/.env.production 或直接传环境变量）
+# 2. Build the frontend with the real API URL (write it into web/.env.production or pass it as an env var)
 cd web
 echo "VITE_API_BASE_URL=https://<api-id>.execute-api.<region>.amazonaws.com" > .env.production
-npm run build               # 产出 web/dist
+npm run build               # produces web/dist
 
-# 3. 同步到 S3，并让 CloudFront 失效旧缓存
+# 3. Sync to S3 and invalidate the old CloudFront cache
 aws s3 sync dist "s3://<WebBucketName>" --delete
 aws cloudfront create-invalidation --distribution-id <WebDistributionId> --paths "/*"
 
-# 4. 浏览器打开 outputs 里的 WebUrl（https://xxx.cloudfront.net）
+# 4. Open the WebUrl from the outputs in a browser (https://xxx.cloudfront.net)
 ```
 
-> 首次创建 CloudFront distribution 需要十几分钟才完全就绪。改了 API URL 必须重新
-> `npm run build` 再 sync —— 旧包里的地址是构建时写死的。
+> Creating a CloudFront distribution for the first time takes a dozen or so minutes to be fully ready. If you change the API URL you must re-run
+> `npm run build` and then sync — the address in the old bundle is hardcoded at build time.
 
 ## Seed data
 
-题目说手动插入即可。这里额外提供一个幂等脚本，让 seed 可复现、可一键重灌：
+The problem statement says manual insertion is fine. Here we additionally provide an idempotent script to make the seed reproducible and reloadable in one shot:
 
 ```bash
-# 表名从 --table 或 TABLE_NAME 环境变量取
+# The table name is taken from --table or the TABLE_NAME env var
 npm run seed -- --table <stack-name>-CampfireFinance
 ```
 
-数据见 [`seed/seed_data.json`](seed/seed_data.json)：3 个供应商（含一个无发票的，
-用于演示空结果态）、跨多种币种 / 状态 / 日期的发票。
-[`src/sync-erp/erp_snapshot.json`](src/sync-erp/erp_snapshot.json) 则是 mock ERP 快照（含 active 与 deleted
-记录），供同步 Lambda 的 `MockErpFetcher` 读取。
+For the data see [`seed/seed_data.json`](seed/seed_data.json): 3 suppliers (including one with no invoices,
+to demonstrate the empty-result state), with invoices across multiple currencies / statuses / dates.
+[`src/sync-erp/erp_snapshot.json`](src/sync-erp/erp_snapshot.json) is the mock ERP snapshot (including active and deleted
+records), read by the sync Lambda's `MockErpFetcher`.
 
-验证：
+Verify:
 
 ```bash
 curl "<API_URL>/invoices?supplier_id=SUP001"
@@ -389,281 +392,212 @@ curl "<API_URL>/invoices?supplier_id=SUP001"
 
 ```bash
 npm install
-# 类型检查（tsc --noEmit）
+# Type check (tsc --noEmit)
 npm run build
-# 单元测试（vitest run）
+# Unit tests (vitest run)
 npm test
-# 本地同步链路调试（不依赖 AWS）
+# Local sync pipeline debugging (no AWS dependency)
 npm run sync:local
 ```
 
-测试用 **vitest + aws-sdk-client-mock**（mock AWS SDK v3 的调用，不连真实云、CI 友好），
-共 47 个测试，覆盖查询四层 + 同步骨架 + 文件下载鉴权：
+Tests use **vitest + aws-sdk-client-mock** (mocking AWS SDK v3 calls, no real cloud, CI-friendly),
+47 tests in total, covering the four query layers + the sync skeleton + file-download authentication:
 
-- **转换层**（serializers）：String 金额保精度、缺字段容错。
-- **服务层**（service）：缺参 / 空白 / 非法 `supplier_id` 抛 `ValidationError`、空结果是正常态、
-  tombstone 过滤、编排持久层 + 转换层（用注入的 fake repository，不依赖 AWS）。
-- **持久层**（repository）：mock `QueryCommand`，验证主键 Query、`begins_with` 过滤
-  `METADATA`、供应商隔离、分页。
-- **接口层**（handler）：端到端覆盖 200 正常、缺参 400、空结果 200、异常 500 不泄露细节。
-- **同步链路**（sync-erp / project-raw）：`MockErpFetcher` 增量拉取、raw page 归档、
-  SQS 投递、本地投影、幂等 upsert、tombstone、page 状态记录。
-- **HTTP API 鉴权**（authorizer）：x-api-key 匹配放行、不匹配拒绝、header 名大小写不敏感、
-  SSM 读取失败 fail-closed 拒绝（不抛错）。
+- **Transform layer** (serializers): String amount precision preservation, missing-field tolerance.
+- **Service layer** (service): missing / blank / invalid `supplier_id` throws `ValidationError`, empty result is a normal state,
+  tombstone filtering, orchestrating the persistence layer + transform layer (using an injected fake repository, no AWS dependency).
+- **Persistence layer** (repository): mock `QueryCommand`, verifying the primary-key Query, `begins_with` filtering out
+  `METADATA`, supplier isolation, and pagination.
+- **Interface layer** (handler): end-to-end coverage of 200 normal, missing-param 400, empty-result 200, exception 500 not leaking details.
+- **Sync pipeline** (sync-erp / project-raw): `MockErpFetcher` incremental fetch, raw page archiving,
+  SQS delivery, local projection, idempotent upsert, tombstone, page status recording.
+- **HTTP API authentication** (authorizer): x-api-key match allows, mismatch denies, header name case-insensitive,
+  SSM read failure fail-closed denies (without throwing).
 
 ## Observability
 
-这个练习不只让链路“能跑”，也补了最小可排障能力：
+This exercise does not just make the pipeline "run"; it also adds minimal troubleshooting capability:
 
-- **结构化日志**：`src/shared/logger.ts` 统一输出 JSON。查询日志包含 `service`、`request_id`、
-  `supplier_id`、`status_code`、`invoice_count`、`duration_ms`、`error_type` 等字段；
-  同步日志包含 `cursor_from`、`cursor_to`、`suppliers_upserted`、`invoices_upserted`、
-  `invoices_deleted`、`raw_files_archived`、`pages_queued`、`sync_run_id`、`duration_ms`；
-  投影日志包含 `raw_file_id`、`entity`、`record_count`、失败 page 信息。
-- **业务指标**：`src/shared/metrics.ts` 输出 CloudWatch EMF。查询指标包括
-  `GetInvoicesSuccess`、`GetInvoicesValidationError`、`GetInvoicesServerError`、
-  `GetInvoicesEmptyResult`、`InvoicesReturned`、`GetInvoicesDurationMs`；同步指标包括
-  `SyncSuccess`、`SyncFailure`、`RawFilesArchived`、`PagesQueued`、`ProjectionSuccess`、
-  `ProjectionFailure`、`RecordsProjected`、`SyncDurationMs`。namespace 由 `METRICS_NAMESPACE` 控制，默认 `CampfireFinance`。
-- **运行状态**：定时任务 run/page 状态进入 `SyncState` 表，适合给管理台做可追溯视图。
-  普通应用日志只进 CloudWatch，不再复制到 DynamoDB，避免把日志系统做成业务库负担。
-- **Tracing**：SAM 对 Lambda 开启 `Tracing: Active`，可在 X-Ray 里看 Lambda 与 AWS SDK 调用耗时。
-- **日志保留**：SAM 显式创建 Lambda LogGroup，默认保留 14 天，可通过 `LogRetentionDays` 覆盖。
-- **基础告警**：SAM 定义查询 Lambda `Errors` / `Duration`、同步 Lambda `Errors` /
-  `Throttles`、投影 Lambda `Errors`、投影 DLQ 可见消息告警，并统一接入 SNS topic。
-  可通过 `AlarmNotificationEmail` / `--alarm-email` 创建邮件订阅；生产可继续接 Slack 或 PagerDuty。
+- **Structured logging**: `src/shared/logger.ts` uniformly outputs JSON. Query logs include `service`, `request_id`,
+  `supplier_id`, `status_code`, `invoice_count`, `duration_ms`, `error_type`, and other fields;
+  sync logs include `cursor_from`, `cursor_to`, `suppliers_upserted`, `invoices_upserted`,
+  `invoices_deleted`, `raw_files_archived`, `pages_queued`, `sync_run_id`, `duration_ms`;
+  projection logs include `raw_file_id`, `entity`, `record_count`, and failed-page info.
+- **Business metrics**: `src/shared/metrics.ts` outputs CloudWatch EMF. Query metrics include
+  `GetInvoicesSuccess`, `GetInvoicesValidationError`, `GetInvoicesServerError`,
+  `GetInvoicesEmptyResult`, `InvoicesReturned`, `GetInvoicesDurationMs`; sync metrics include
+  `SyncSuccess`, `SyncFailure`, `RawFilesArchived`, `PagesQueued`, `ProjectionSuccess`,
+  `ProjectionFailure`, `RecordsProjected`, `SyncDurationMs`. The namespace is controlled by `METRICS_NAMESPACE`, defaulting to `CampfireFinance`.
+- **Run status**: scheduled-task run/page status goes into the `SyncState` table, suitable for a traceable view in an admin console.
+  Ordinary application logs only go to CloudWatch and are no longer copied into DynamoDB, avoiding turning the logging system into a business-database burden.
+- **Tracing**: SAM enables `Tracing: Active` for Lambdas, so you can see Lambda and AWS SDK call latency in X-Ray.
+- **Log retention**: SAM explicitly creates the Lambda LogGroup, retaining 14 days by default, overridable via `LogRetentionDays`.
+- **Basic alarms**: SAM defines query Lambda `Errors` / `Duration`, sync Lambda `Errors` /
+  `Throttles`, projection Lambda `Errors`, and projection DLQ visible-messages alarms, all wired to an SNS topic.
+  You can create an email subscription via `AlarmNotificationEmail` / `--alarm-email`; production can further connect Slack or PagerDuty.
 
-排查一个 `500` 的基本路径：
+The basic path for troubleshooting a `500`:
 
 ```text
-1. 用 request_id 或 supplier_id 在 CloudWatch Logs 搜索结构化日志
-2. 看 CampfireFinance / GetInvoicesServerError 是否上升
-3. 看 Lambda Errors / Duration 告警是否触发
-4. 进 X-Ray trace 查看耗时集中在 Lambda 逻辑还是 DynamoDB 调用
+1. Search structured logs in CloudWatch Logs by request_id or supplier_id
+2. Check whether CampfireFinance / GetInvoicesServerError is rising
+3. Check whether the Lambda Errors / Duration alarms have fired
+4. Go into the X-Ray trace to see whether latency is concentrated in the Lambda logic or the DynamoDB call
 ```
 
 ## Key design decisions
 
-**1. 业务查询表内部采用共置分区设计。**
+**1. The business query table internally uses a co-located partition design.**
 
-唯一的查询访问模式是「按 `supplier_id` 查所有发票」。把供应商和它的发票放进业务表的同一个分区、
-同一个分区（共享 `PK`），这个查询就退化成一次主键 `Query` —— 无 join、无 GSI、
-最高效的读取方式。这是 DynamoDB「访问模式驱动建模」的标准做法：先确定要支持的查询，
-再让表结构去贴合，而不是照搬关系型的「一实体一表」。
+The only query access pattern is "query all invoices by `supplier_id`." Placing the supplier and its invoices in the same partition
+of the business table (sharing the `PK`) degenerates this query into a single primary-key `Query` — no join, no GSI,
+the most efficient read. This is the standard DynamoDB practice of "access-pattern-driven modeling": first determine the queries to support,
+then make the table structure fit them, rather than copying the relational "one entity, one table."
 
-「不加 GSI」也是有意的决策：在出现第二种访问模式之前，加 GSI 只会带来额外的写放大
-与成本。未来若要「按发票号反查」或「跨供应商按日期查询」，再加对应 GSI —— 方案与
-热分区取舍已在 `doc/data-model.md` 写清。
+"Not adding a GSI" is also a deliberate decision: before a second access pattern appears, adding a GSI only brings extra write amplification
+and cost. In the future, if "reverse lookup by invoice number" or "cross-supplier query by date" is needed, add the corresponding GSI then — the approach and
+hot-partition trade-offs are written out clearly in `doc/data-model.md`.
 
-**2. 同步链路把数据来源抽象成接口。**
+**2. The sync pipeline abstracts the data source into an interface.**
 
-原始切片只做「查」，没回答「数据怎么进来」。现在链路拆成 Ingest 与 Projection：
-Ingest 只保证 ERP raw page 落 S3 并入队；ProjectRaw 负责把 raw page 投影成查询模型。
-这样映射失败可以按 page 重试，也可以从 S3 raw 重放。
+The original slice only did "query" and did not answer "how does the data come in." Now the pipeline is split into Ingest and Projection:
+Ingest only guarantees the ERP raw page lands in S3 and is enqueued; ProjectRaw is responsible for projecting the raw page into the query model.
+This way mapping failures can be retried per page, and can also be replayed from S3 raw.
 
-**3. 金额以 String 存储而非 Number。**
+**3. Amount is stored as String rather than Number.**
 
-JS 无 `Decimal`，浮点会引入 IEEE-754 误差。财务金额端到端走 String，精度优先。
+JS has no `Decimal`, and floats introduce IEEE-754 errors. Financial amounts go through String end to end, precision first.
 
-**4. 可观测性进入代码与 IaC，而不是只写在文档里。**
+**4. Observability lives in the code and IaC, not just in docs.**
 
-日志、指标、tracing、日志保留和基础告警都在 `src/shared/*` 与 `template.yaml` 里落地。
-这样故障排查不是靠临时加 `console.log`，而是每次请求和每次同步都有可检索上下文、业务计数和平台告警。
+Logging, metrics, tracing, log retention, and basic alarms are all landed in `src/shared/*` and `template.yaml`.
+This way troubleshooting is not done by temporarily adding `console.log`, but every request and every sync has searchable context, business counts, and platform alarms.
 
-**5. 原文归档与在线查询解耦。**
+**5. Raw archiving is decoupled from online queries.**
 
-DynamoDB 里的供应商/发票是面向查询的摘要模型，S3 里的 raw page 才是 ERP 原文。业务 item
-只保存 `raw_file_id`，真实 bucket/key、hash、content-type、大小、所属 sync run 存在 `FileMetadata`
-元数据里。前端需要追溯时通过 `/files/{file_id}/download-url` 获取短期加签 URL，而不是直接接触 S3 path。
+The supplier/invoice in DynamoDB is a query-oriented summary model, while the raw page in S3 is the ERP original. The business item
+only keeps `raw_file_id`; the real bucket/key, hash, content-type, size, and owning sync run are stored in the `FileMetadata`
+metadata. When the frontend needs to trace, it gets a short-lived signed URL via `/files/{file_id}/download-url`, rather than touching the S3 path directly.
 
-## Reliability engineering（异常 / 限速 / 重试 / 幂等）
+## Reliability engineering (exceptions / rate limiting / retry / idempotency)
 
-「从 ERP 拉数据」看着是一行 `fetch`，真正决定它能不能上线的是失败路径。这一节按代码核实
-（不是套通用模板）说清三件事：**哪些不变量已经落地、哪些是有意留的骨架、还有哪些已知缺陷
-留待补**。先给容量基线，再讲不变量，最后诚实列出我在代码里发现的两个真实缺陷。
+"Pulling data from the ERP" looks like one line of `fetch`, but what really decides whether it can ship is the failure path. This section, verified against the code
+(not applying a generic template), clarifies three things: **which invariants are already landed, which are intentionally left as skeletons, and which known defects
+remain to be filled**. First the capacity baseline, then the invariants, and finally an honest list of the two real defects I found in the code.
 
-### 0. 容量与时延基线（先定量，再谈瓶颈）
+### 0. Capacity and latency baseline (quantify first, then discuss bottlenecks)
 
-没有量级的「系统设计」是空谈。给一组**当前规模**的实测/估算锚点，后面所有「够用 / 不够用」
-都对着它说：
+"System design" without an order of magnitude is empty talk. Here is a set of measured/estimated anchors at the **current scale**, against which all subsequent
+"enough / not enough" judgments are made:
 
-| 维度 | 当前（seed/mock） | 单次同步预算 | 触发改造的量级 |
+| Dimension | Current (seed/mock) | Per-sync budget | Magnitude that triggers rework |
 |------|-------------------|--------------|----------------|
-| 供应商数 | 3 | — | — |
-| 发票数 | ~5 + 1 tombstone | — | 查询已服务端分页（`limit`+游标），单供应商 >1k 发票也只取一页 |
-| 每轮 raw page | 6（`PAGE_SIZE=2`） | 6 次 S3 PUT + 6 条 SQS | 单轮 page 数 ×(投影耗时) 逼近 15min（见瓶颈 #3） |
-| 查询时延 | 单次主键 `Query`，p99 预期 <50ms（个位数 item） | — | 单分区 item 上万 + 高读 QPS（见瓶颈 #2/#5） |
-| 同步周期 | `rate(1 hour)`（可调） | Lambda 上限 15min | 单轮 >15min 或周期内跑不完（见缺陷 A） |
-| 投影 SQS | `BatchSize=5`、`VisibilityTimeout=120s`、`maxReceiveCount=3` → DLQ | 单 page 最多被投 3 次 | — |
-| 成本 | PAY_PER_REQUEST + Lambda，月内基本零费用（Free Tier） | — | 读 QPS 持续高时按需计费变贵，转预置或加缓存 |
+| Number of suppliers | 3 | — | — |
+| Number of invoices | ~5 + 1 tombstone | — | Queries are already server-side paginated (`limit`+cursor); even >1k invoices for one supplier only fetches one page |
+| Raw pages per round | 6 (`PAGE_SIZE=2`) | 6 S3 PUTs + 6 SQS | Pages per round ×(projection time) approaching 15 min (see bottleneck #3) |
+| Query latency | A single primary-key `Query`, p99 expected <50ms (single-digit items) | — | Tens of thousands of items in one partition + high read QPS (see bottleneck #2/#5) |
+| Sync period | `rate(1 hour)` (adjustable) | Lambda cap 15 min | A single round >15 min or not finishing within the period (see defect A) |
+| Projection SQS | `BatchSize=5`, `VisibilityTimeout=120s`, `maxReceiveCount=3` → DLQ | A single page is delivered at most 3 times | — |
+| Cost | PAY_PER_REQUEST + Lambda, essentially zero cost within the month (Free Tier) | — | When read QPS stays high, on-demand billing gets expensive; switch to provisioned or add caching |
 
-> 数字大多是**估算与配置事实**（page 数、SQS 参数来自 `template.yaml`/`fetcher.ts`），
-> 时延标注为「预期」而非压测结果——真值要部署后用 X-Ray / CloudWatch 实测，这里给的是
-> 设计期的数量级判断。
+> The numbers are mostly **estimates and configuration facts** (page count and SQS parameters come from `template.yaml`/`fetcher.ts`),
+> and latency is marked "expected" rather than load-test results — the true values must be measured after deployment with X-Ray / CloudWatch; what is given here is a
+> design-time order-of-magnitude judgment.
 
-### 1. 已落地的三条正确性不变量（经代码核实）
+### 1. Three correctness invariants already landed (verified against the code)
 
-整条链路的安全性建立在三条不变量上，都能在代码里指到具体位置：
+The safety of the whole pipeline rests on three invariants, each of which can be pointed to a specific location in the code:
 
-1. **投影幂等**（`sync-erp/repository.ts:264` `putFinanceItemVersioned`）：写 `CampfireFinance`
-   用按主键 `PutItem` 覆盖（非 `UpdateItem` 累加），并加 `ConditionExpression:
-   attribute_not_exists(PK) OR last_modified_at <= :lma`。过期/乱序/重复写被
-   `ConditionalCheckFailedException` 拒为 no-op。→ 消息重投、SQS 乱序、DLQ 重放，最终态一致。
-2. **删票不复活**：active 投影与 tombstone 走同一条 standard SQS（无序），但版本守卫使
-   「晚到的旧活跃 upsert」无法覆盖「更新的 tombstone」——`last_modified_at` 较小直接被拒。
-3. **游标前向单调**（`repository.ts:75` `setCursor`）：`CURSOR#` 写入也带
-   `last_successful_sync_at <= :v` 条件，并发 run 拿旧候选游标回写会被拒，游标只升不降。
+1. **Projection idempotency** (`sync-erp/repository.ts:264` `putFinanceItemVersioned`): writing `CampfireFinance`
+   uses `PutItem` overwrite by primary key (not an accumulating `UpdateItem`), with `ConditionExpression:
+   attribute_not_exists(PK) OR last_modified_at <= :lma`. Stale/out-of-order/duplicate writes are
+   rejected by `ConditionalCheckFailedException` as no-ops. → message redelivery, SQS reordering, and DLQ replay all converge to a consistent final state.
+2. **Deleted invoices do not resurrect**: active projection and tombstone go through the same standard SQS (unordered), but the version guard makes
+   a "late-arriving stale active upsert" unable to overwrite a "newer tombstone" — a smaller `last_modified_at` is rejected outright.
+3. **Cursor forward-monotonicity** (`repository.ts:75` `setCursor`): the `CURSOR#` write also carries the
+   `last_successful_sync_at <= :v` condition, so a concurrent run writing back a stale candidate cursor is rejected; the cursor only goes up, never down.
 
-这三条合起来给出一个强保证：**拉取/投影侧无论怎么超时、重试、乱序、整轮失败，最坏后果
-只是「下一轮从同一个游标重拉一遍」，不丢数据、不留脏数据。** 这也是下面敢把拉取容错降级为
-「优化项」而非「正确性前提」的依据。
+These three together give a strong guarantee: **no matter how the fetch/projection side times out, retries, reorders, or fails an entire round, the worst case
+is only "the next round re-pulls from the same cursor," with no data loss and no dirty data left behind.** This is also the basis for downgrading fetch fault tolerance below to
+an "optimization item" rather than a "correctness prerequisite."
 
-### 2. 拉取侧容错（当前是骨架，接 Campfire 时必须补）
+### 2. Fetch-side fault tolerance (currently a skeleton; must be filled when integrating Campfire)
 
-真实 `HttpErpFetcher` 是 `fetcher.ts` 尾部的注释骨架（题目明确不要求真接入），所以下列
-**尚未写进代码**，这里把方案定死，避免将来随手 `fetch` 了事：
+The real `HttpErpFetcher` is the commented skeleton at the tail of `fetcher.ts` (the problem statement explicitly does not require a real integration), so the following
+is **not yet written into the code**; here the approach is nailed down to avoid casually `fetch`-ing later:
 
-- **超时**：每请求挂 `AbortController`（如 10s），单个慢请求不拖垮 15min Lambda 预算。
-- **重试 + 退避**：`429`/`5xx`/网络抖动做有限次指数退避（如 3 次，base 200ms + 满 jitter）；
-  `4xx`（除 429）是请求本身的错，**不重试**，直接抛错让本轮 run `FAILED`、游标不动。
-- **限速**：优先读 `429` 的 `Retry-After` 头按其 sleep；无则退避。主动侧加客户端令牌桶，
-  别把 ERP 自己打挂触发更狠的限流。
-- **分页健壮性**：跟随 Campfire 的 `next` 绝对 URL 翻页（骨架已示范），不自拼 offset；对
-  `next` 死循环设最大页数上限。
-- **凭证**：API key 走 SSM SecureString 运行时读取，不进 env 明文（与 authorizer 同源策略）。
+- **Timeout**: attach an `AbortController` (e.g. 10s) per request, so a single slow request does not drag down the 15-min Lambda budget.
+- **Retry + backoff**: do limited exponential backoff for `429`/`5xx`/network jitter (e.g. 3 times, base 200ms + full jitter);
+  `4xx` (except 429) is an error in the request itself, **do not retry**, throw directly to let this round's run be `FAILED` and the cursor stay put.
+- **Rate limiting**: prefer reading the `Retry-After` header of a `429` and sleeping accordingly; otherwise back off. On the proactive side, add a client-side token bucket,
+  so you do not hammer the ERP into outage and trigger harsher rate limiting.
+- **Pagination robustness**: follow Campfire's `next` absolute URL to page (the skeleton already demonstrates this), do not hand-build offsets; set a max page count for a
+  `next` loop.
+- **Credentials**: the API key goes through SSM SecureString read at runtime, not in env plaintext (same policy as the authorizer).
 
-拉取中途失败本身已被设计吸收：Ingest 任一步抛错 → `app.ts:85` catch 写 run=`FAILED`、
-**不推进游标**；已落 S3 的 raw page 只是无害冗余（同 `run_id` 前缀可识别/清理），业务表因
-投影幂等不会留脏。
-
-### 3. 已知缺陷与修复状态（诚实标注，不藏在「✅ 已实现」背后）
-
-写系统设计文档不能只写漂亮的部分。下面三个是**读 `repository.ts` / `template.yaml`
-后确认存在**的真实问题。其中 A、C 已修复并补了测试，B 仍是路线图（当前规模不触发）。
-
-**缺陷 A — 候选游标提升存在并发丢更新（read-modify-write 非原子）。✅ 已修复。**
-*原问题*：旧 `updateRunPageCounts` 的逻辑是 `getSyncState` 读出 `projected_pages`
-→ 内存里 `+1` → `putSyncState` 整条覆盖，**没有原子计数器、没有条件写**。同一个 run 的
-两个 page 若被两个并发 ProjectRaw 调用「同时」完成，二者都读到 `projected_pages=N`、都写回
-`N+1`，丢掉一次自增。结果：计数永远到不了 `pages_queued`，游标永不提升、run 永远卡在
-`QUEUED`——下一轮又从同一个旧游标重拉（靠幂等不会错乱，但会无限重复做无用功）。
-*修复*（`repository.ts`）：
-  - `projected_pages` / `failed_pages` 改用 DynamoDB 原子 `ADD`（`addRunPageCounts` 里
-    `UpdateItem` + `ReturnValues: ALL_NEW`），自增在存储侧串行，并发无 lost update。
-  - page 状态写改用 `UpdateItem` + `ALL_OLD`（`putPageStatus`）拿到旧状态，只有发生**真正
-    的状态跃迁**时才动 run 计数——同一 page 被 SQS 重投不重复计数（幂等）。
-  - 游标提升（`applyRunCompletion`）用 `cursor_promoted` 上的条件写抢锁，全局只成功一次。
-  - `completeSyncRun` 的 QUEUED 路径也从「整条 `PutItem` 覆盖」改成 `UpdateItem`，且写完
-    立刻评估一次提升，闭合「投影确认先到、QUEUED 写入后到」的对称竞态。
-*测试*：`tests/sync-erp.test.ts` 新增「原子 ADD（非 read-modify-write）」「重投同页不重复
-计数」两条用例，并改写既有用例匹配新的 `UpdateCommand` 形态；本地 `npm run sync:local`
-两轮验证「第二轮增量为 0」，证明游标被正确提升。
-
-**缺陷 B — 毒丸 page 会让游标永久停滞（运维悬崖）。⏳ 路线图。**
-设计上「任一 page 进 DLQ → run 停 `PARTIAL_FAILED` → 游标不动」是为了不丢数据，但反面是：
-只要那条 page 永远投不动（如 raw 格式坏、映射代码 bug），**游标就永远卡在该 run 之前**，
-之后每一轮 Ingest 都从同一个旧游标重拉，增量窗口越拖越大、raw page 越堆越多。
-*现状缓解*：DLQ 留存 14 天 + `ProjectionDlqVisibleMessagesAlarm` 在 DLQ 一有可见消息就告警，
-逼人工介入。但「告警→人工修→重放」是手动闭环，没有自动兜底。
-*修法*：DLQ 配 redrive 重放通道 + runbook；对「已进 DLQ 但人工确认可跳过」的 page 提供
-显式 skip（标记该 page 为已处理、允许游标越过），把「不丢数据」与「不无限阻塞」解耦。
-
-**缺陷 C（次要）— EventBridge 异步调用重试无 destination。✅ 已修复。**
-*原问题*：同步 Lambda 由 EventBridge 异步触发，抛错后 Lambda 默认异步重试 2 次即丢弃，
-模板未配 `EventInvokeConfig` 的 `OnFailure` destination。run 状态会落 `SyncState`（可查），
-但平台层面的彻底失败没有死信去向。
-*修复*（`template.yaml`）：给 `SyncErpFunction` 加 `EventInvokeConfig`
-（`MaximumRetryAttempts: 2`、`MaximumEventAgeInSeconds: 3600`），`OnFailure` 指向专用
-`SyncErpAsyncDeadLetterQueue`（SQS，留存 14 天），并补 `SyncErpAsyncDlqAlarm`
-在该队列出现可见消息时告警，与现有 SNS 告警链路打通。彻底失败的事件不再静默丢弃，可查可重放。
-
----
-
-## 系统瓶颈与演进预期
-
-当前规模（见上方基线）无瓶颈。把**量级上去后第一个撞墙的地方**与**改造路径**按「先撞到的」
-排序，每条都对着 §0 的基线给触发量级：
-
-| # | 瓶颈 | 触发量级 | 现状为何够用 | 演进方向 | 是否需推倒重来 |
-|---|------|----------|--------------|----------|----------------|
-| 1 | ~~查询一次返回全部发票~~（已做服务端分页） | — | API 已暴露 `limit` + 不透明 `cursor`（包 `LastEvaluatedKey`）、回 `next_cursor`，前端「加载更多」逐页追加 | 单供应商发票破万再考虑：默认页大小调优、前端虚拟滚动 | 否，已落地 |
-| 2 | **单 supplier 热分区** | 单分区 item 上万 + 高频读（接近 3000 RCU/分区上限） | 共置分区让查询变一次 Query，是特性 | 大客户按 `issue_date` 月分桶进多分区，或读侧缓存（#5） | 否，加分桶键 |
-| 3 | **同步单函数顺序翻页** | 全量十万级 / 单轮 >15min | 增量窗口每轮只拉「变更过的」，量很小 | 按实体/日期分片多 Ingest 并行；或 Step Functions 分段续传 | 否，拆 fetcher 分片 |
-| 4 | **单一全局游标** | 供应商与发票变更速率差异大、互相拖慢 | 共用 `CURSOR#INVOICE`，简单 | 按实体各维护游标，互不阻塞 | 否，已是 per-entity key |
-| 5 | **每次查询直打 DynamoDB** | 读 QPS 高、热点反复查、按需计费变贵 | 主键 Query 已很快很便宜 | 读侧加 DAX / CloudFront 短 TTL 缓存 | 否，叠一层 |
-| 6 | **tombstone 定位靠 mock 补字段** | 真接 Campfire，`include_deleted` 只回极少字段 | mock 在快照直接带 `supplier_id`/`issue_date` | 加 GSI 按 `invoice_id` 反查 SK，或维护 `id→SK` 映射 | 否，加 GSI |
-| 7 | ~~候选游标提升丢更新（缺陷 A）~~（已修复） | — | 已改原子 `ADD` 计数 + `cursor_promoted` 条件写抢锁，并发投影无 lost update | 已落地，见 §3 缺陷 A | 否，已落地 |
-| 8 | **毒丸 page 游标停滞（缺陷 B）** | 某 page 永久投不动 | DLQ 告警逼人工介入 | DLQ redrive + 显式 skip 通道（仍是路线图） | 否，加运维通道 |
-| 9 | **SSM 单 key 鉴权** | 多用户/多租户/审计到人 | 练习内先把公网收口 | 换 Cognito/JWT/IAM，按角色授权 + key 轮换 | 否，换 authorizer |
-
-**总基调**：地基——访问模式驱动的单表共置、原文归档 + 异步投影、上面三条正确性不变量——在
-这些瓶颈触发时**都不需要推倒重来**（最后一列全是「否」）：分页已落地（`limit` + 游标）、
-并行同步是拆 fetcher、缓存是叠一层、GSI 是按新访问模式增量加。原先并发丢更新的缺陷 A
-已用 DynamoDB 原子 `ADD` + 提升锁条件写修复（见上 §3），缺陷 C 已加 EventBridge `OnFailure`
-死信去向；仅剩缺陷 B（毒丸 page 游标停滞）作为已定位、有修法的运维项留待补。
-当前实现不是「将来要重写的临时方案」，而是「**故意只做到当前规模、但每个扩展点都预留无侵入
-改造路径、且已知缺陷都已定位并给出修法**」的最小切片。这正是两天时间该交付的东西：不堆功能，
-而是把边界、不变量和缺陷都讲清楚。
+A mid-fetch failure is already absorbed by design: any step in Ingest throwing → the `app.ts:85` catch writes run=`FAILED` and
+**does not advance the cursor**; raw pages already landed in S3 are just harmless redundancy (identifiable/cleanable by the same `run_id` prefix), and the business table
+stays clean thanks to projection idempotency.
 
 ---
 
 ## Production considerations
 
-练习范围内做了有意简化，生产化时应补齐：
+Deliberate simplifications were made within the scope of the exercise, and should be filled in for production:
 
-- **鉴权**：所有 HTTP API 路由已通过默认 Lambda authorizer 校验 `x-api-key`（key 存 SSM）。
-  这能先完成公网收口；真正生产仍建议替换为 Cognito/JWT/IAM，并按用户、租户、角色做授权。
-- **真实 ERP 接入**：把 `MockErpFetcher` 换成 `HttpErpFetcher`，对接 Campfire 真实 API
-  （映射见 `doc/compfire_erp_finance_api_mapping.md`）。
-- **凭证管理**：真实 API key 应放 SSM Parameter Store / Secrets Manager，不进 env 明文。
-- **同步可靠性**：为同步函数配置失败告警与 DLQ（死信队列），失败可重投、可观测。
-- **按实体维护游标**：供应商、发票分别维护各自的同步游标，互不阻塞。
-- **分页**：查询接口已做服务端分页（`limit` + 不透明 `cursor`，响应回 `next_cursor`），单页直接由
-  DynamoDB 原生 `Limit` 取数、`LastEvaluatedKey` 续页，不在内存里取全后切片；前端用「加载更多」续页。
-  生产可在此基础上加默认排序方向切换、或把游标 token 加签防篡改。
-- **告警通知**：当前 CloudWatch Alarm 已指向 SNS topic；生产应把该 topic 接到值班通知链路。
-- **原文访问控制**：加签 URL 接口已随 HTTP API 默认 authorizer 收口；生产可进一步收紧为内部审计/管理员，
-  并记录访问审计、缩短 URL 有效期、对 key 做轮换。
-- **GSI**：运维接口已为 run 列表、日志视图和 raw file 列表添加专用 GSI；未来出现新访问模式时再按需添加。
-- **CORS**：收紧到真实前端域名，不用 `*`。
+- **Authentication**: all HTTP API routes already validate `x-api-key` via the default Lambda authorizer (the key is stored in SSM).
+  This first completes the public-internet lockdown; true production still recommends replacing it with Cognito/JWT/IAM, with authorization by user, tenant, and role.
+- **Real ERP integration**: replace `MockErpFetcher` with `HttpErpFetcher` to integrate with Campfire's real API
+  (mapping in `doc/compfire_erp_finance_api_mapping.md`).
+- **Credential management**: the real API key should go in SSM Parameter Store / Secrets Manager, not in env plaintext.
+- **Sync reliability**: configure failure alarms and a DLQ (dead-letter queue) for the sync function, so failures can be redelivered and observed.
+- **Per-entity cursors**: suppliers and invoices each maintain their own sync cursor, not blocking each other.
+- **Pagination**: the query endpoint already does server-side pagination (`limit` + an opaque `cursor`, with `next_cursor` returned in the response); a single page is fetched directly by
+  DynamoDB's native `Limit` and continued via `LastEvaluatedKey`, not fetched fully and sliced in memory; the frontend continues with "load more."
+  Production can additionally add a default sort-direction switch on top of this, or sign the cursor token to prevent tampering.
+- **Alarm notifications**: the current CloudWatch Alarm already points to an SNS topic; production should connect that topic to the on-call notification chain.
+- **Raw access control**: the signed-URL endpoint is already locked down by the HTTP API's default authorizer; production can further tighten it to internal audit/admin,
+  log access audits, shorten the URL validity, and rotate the key.
+- **GSI**: the ops endpoints already added dedicated GSIs for the run list, log view, and raw file list; add more as needed when new access patterns appear in the future.
+- **CORS**: tighten to the real frontend domain, do not use `*`.
 
 ---
 
-## 生产就绪度路线图（Production Readiness Roadmap）
+## Production Readiness Roadmap
 
-题目只要「建模 + 一个查询接口 + 部署 + README」，本项目已超额做到六 Lambda 的同步 /
-投影 / 归档 / 鉴权 / 运维完整切片。这一节把视角拔高到「**真要长成生产服务还差什么**」，
-按「已落地 vs 路线图」如实分档——已做的能在代码/模板里指到具体位置，未做的标清触发条件与改法，
-不把规划伪装成成品。
+The problem statement only asks for "modeling + one query endpoint + deployment + README," and this project has gone well beyond that, delivering a complete six-Lambda slice of sync /
+projection / archiving / authentication / ops. This section raises the perspective to "**what is still missing to truly grow into a production service**,"
+honestly tiered into "already landed vs roadmap" — what is done can be pointed to a specific location in the code/template, and what is not done has clearly marked trigger conditions and fixes,
+without disguising plans as finished products.
 
-### 已落地（本轮补强）
+### Already landed (this round's hardening)
 
-| 项 | 落地位置 | 说明 |
+| Item | Landing location | Description |
 |----|----------|------|
-| **DynamoDB PITR** | `template.yaml` 三张表的 `PointInTimeRecoverySpecification` | 业务表 / 文件元数据表 / 同步状态表均开启时间点恢复（35 天任意秒级）。游标误删、`file_id→S3` 映射丢失都能兜底，按需计费下不增读写成本 |
-| **缺陷 A 修复：游标提升原子化** | `src/sync-erp/repository.ts` `addRunPageCounts` / `applyRunCompletion` | page 计数从 read-modify-write 改为 DynamoDB 原子 `ADD`（`UpdateItem` + `ALL_NEW`）；page 状态写用 `ALL_OLD` 拿旧状态保证幂等不重复计数；游标提升用 `cursor_promoted` 条件写抢锁，全局只成功一次。并发投影不再丢自增、不再卡在 `QUEUED` |
-| **缺陷 C 修复：同步异步失败有死信去向** | `template.yaml` `SyncErpFunction.EventInvokeConfig` + `SyncErpAsyncDeadLetterQueue` | EventBridge 异步调用彻底失败的事件投递到专用 SQS DLQ，`SyncErpAsyncDlqAlarm` 接入 SNS 告警，平台层失败可观测、可重放 |
+| **DynamoDB PITR** | `PointInTimeRecoverySpecification` on all three tables in `template.yaml` | The business table / file metadata table / sync state table all have point-in-time recovery enabled (any second within 35 days). Accidental cursor deletion or loss of the `file_id→S3` mapping can be recovered, with no extra read/write cost under on-demand billing |
+| **Defect A fix: cursor promotion made atomic** | `src/sync-erp/repository.ts` `addRunPageCounts` / `applyRunCompletion` | Page counting changed from read-modify-write to a DynamoDB atomic `ADD` (`UpdateItem` + `ALL_NEW`); page status writes use `ALL_OLD` to get the old status, guaranteeing idempotent non-duplicate counting; cursor promotion uses a `cursor_promoted` conditional write to grab the lock, succeeding globally only once. Concurrent projections no longer lose increments or get stuck in `QUEUED` |
+| **Defect C fix: a dead-letter destination for async sync failures** | `template.yaml` `SyncErpFunction.EventInvokeConfig` + `SyncErpAsyncDeadLetterQueue` | Events that completely fail an EventBridge async invocation are delivered to a dedicated SQS DLQ, and `SyncErpAsyncDlqAlarm` is wired to the SNS alarm, so platform-level failures are observable and replayable |
 
-> 上述改动均已通过 `npm run build`、`npm test`（含新增的原子计数 / 幂等重投测试）、
-> `sam validate` 与本地 `npm run sync:local`（二次运行增量为 0，验证游标正确提升）。
+> The above changes have all passed `npm run build`, `npm test` (including the new atomic-counting / idempotent-redelivery tests),
+> `sam validate`, and local `npm run sync:local` (the second run has an incremental count of 0, verifying the cursor is correctly promoted).
 
-### 路线图（已定位、有改法、当前规模未触发）
+### Roadmap (located, with a fix, not triggered at the current scale)
 
-按「先该做的」排序，每项给出**为什么现在不做**与**怎么做**：
+Sorted by "what should be done first," each item gives **why not now** and **how to do it**:
 
-| 优先级 | 缺口 | 为什么现在不做 | 改造方向 |
+| Priority | Gap | Why not now | Direction of rework |
 |--------|------|----------------|----------|
-| P0 | **环境隔离 / 多 stage** | 练习单 stack 够演示；CORS 默认 `localhost` 混在生产配置里是征兆 | 拆 dev/staging/prod 三套 stack，CORS / 日志保留 / 同步频率 / 并发上限按环境用 SAM `Parameters` + `Mappings` 覆盖；`samconfig.toml` 分 profile |
-| P0 | **CI/CD 流水线** | 47+ 测试与 `sam validate` 目前手动跑 | GitHub Actions：PR 触发 `npm ci → build → test → sam validate`，main 合并后 `sam deploy` 到 dev；prod 需人工审批 gate |
-| P1 | **API 限流 / 并发护栏** | 当前单 key、低流量，仅有 Throttles 告警 | HTTP API stage 级 `RouteSettings`（burst/rate limit）；写入侧 Lambda 加 reserved concurrency，防单 key 滥用打满账户并发、爆按需账单 |
-| P1 | **缺陷 B：毒丸 page 运维通道** | DLQ 留存 14 天 + 可见消息告警逼人工介入 | DLQ 配 redrive 重放 + runbook；对「已确认可跳过」的 page 提供显式 skip（标记已处理、允许游标越过），把「不丢数据」与「不无限阻塞」解耦 |
-| P2 | **多租户 / 角色鉴权** | 单一共享高熵 key 先把公网收口 | 换 Cognito/JWT/IAM，按租户隔离分区、审计到人、key 轮换；详见瓶颈 #9 |
-| P2 | **数据契约 / 版本治理** | 单消费方、字段稳定 | API 路由带 `/v1/`；raw page 归档打 schema version，ERP 字段变更时投影层显式失败而非静默错位 |
-| P2 | **真实 ERP 接入** | 题目明确「不需真接入」 | 实现 `HttpErpFetcher`（`fetcher.ts` 尾部骨架）：超时 / 退避重试 / 限速 / 分页健壮性，API key 走 SSM SecureString，composition root 注入即可，其余层不动 |
+| P0 | **Environment isolation / multi-stage** | A single stack is enough for the exercise demo; the default CORS `localhost` mixed into the production config is a sign | Split dev/staging/prod into three stacks, overriding CORS / log retention / sync frequency / concurrency limit per environment via SAM `Parameters` + `Mappings`; split `samconfig.toml` into profiles |
+| P0 | **CI/CD pipeline** | 47+ tests and `sam validate` are currently run manually | GitHub Actions: PR triggers `npm ci → build → test → sam validate`, and after merging to main `sam deploy` to dev; prod needs a manual approval gate |
+| P1 | **API rate limiting / concurrency guardrails** | Currently a single key, low traffic, only Throttles alarms | HTTP API stage-level `RouteSettings` (burst/rate limit); add reserved concurrency to write-side Lambdas, to prevent a single key's abuse from maxing out account concurrency and blowing up the on-demand bill |
+| P1 | **Defect B: poison-pill page ops channel** | DLQ retains 14 days + visible-message alarm forces manual intervention | Configure DLQ redrive replay + a runbook; for a page that is "confirmed skippable," provide an explicit skip (mark it processed, allow the cursor to pass), decoupling "no data loss" from "no infinite blocking" |
+| P2 | **Multi-tenant / role-based auth** | A single shared high-entropy key first locks down the public internet | Switch to Cognito/JWT/IAM, isolating partitions per tenant, auditing to the individual, and rotating keys; see bottleneck #9 |
+| P2 | **Data contract / version governance** | A single consumer, stable fields | API routes carry `/v1/`; raw page archives stamp a schema version, so the projection layer fails explicitly rather than silently misaligning when ERP fields change |
+| P2 | **Real ERP integration** | The problem statement explicitly says "no need for a real integration" | Implement `HttpErpFetcher` (the skeleton at the tail of `fetcher.ts`): timeout / backoff retry / rate limiting / pagination robustness, with the API key going through SSM SecureString, injected at the composition root, leaving the other layers untouched |
 
-> 取舍基调不变：地基不需要为这些改造推倒重来——环境隔离是参数化、CI 是加流水线、
-> 限流是叠 stage 配置、缺陷 B 是加运维通道、多租户是换 authorizer、版本治理是加标记。
-> 全是「在现有结构上增量加」，没有一项要改主链路。
+> The trade-off tone is unchanged: the foundation does not need to be torn down for any of this rework — environment isolation is parameterization, CI is adding a pipeline,
+> rate limiting is layering on stage config, defect B is adding an ops channel, multi-tenant is swapping the authorizer, and version governance is adding a stamp.
+> All are "incrementally added on the existing structure," with not a single one requiring a change to the main pipeline.
 
 ---
 
@@ -671,50 +605,50 @@ DynamoDB 里的供应商/发票是面向查询的摘要模型，S3 里的 raw pa
 
 ```
 .
-├── package.json           # type:module；scripts: build(tsc --noEmit)/test(vitest run)/seed(tsx)
+├── package.json           # type:module; scripts: build(tsc --noEmit)/test(vitest run)/seed(tsx)
 ├── tsconfig.json
-├── template.yaml          # SAM：六个 Lambda + HTTP API + DynamoDB 表 + S3 + SQS + EventBridge + SSM
+├── template.yaml          # SAM: six Lambdas + HTTP API + DynamoDB tables + S3 + SQS + EventBridge + SSM
 ├── samconfig.toml
 ├── src/
-│   ├── shared/dynamo.ts   # 共享 DynamoDBDocumentClient 单例工厂
-│   ├── shared/http.ts     # 共享 jsonResponse：统一 JSON HTTP 响应组装
-│   ├── shared/logger.ts   # 结构化 JSON 日志
-│   ├── shared/metrics.ts  # CloudWatch EMF 业务指标
-│   ├── files/             # 共享文件模块：file_id 元数据、S3 原文归档、presigned URL
+│   ├── shared/dynamo.ts   # Shared DynamoDBDocumentClient singleton factory
+│   ├── shared/http.ts     # Shared jsonResponse: unified JSON HTTP response assembly
+│   ├── shared/logger.ts   # Structured JSON logging
+│   ├── shared/metrics.ts  # CloudWatch EMF business metrics
+│   ├── files/             # Shared file module: file_id metadata, S3 raw archiving, presigned URL
 │   │   ├── app.ts         # GET /files/{file_id}/download-url
-│   │   ├── service.ts     # FileService：归档 raw JSON / 生成下载 URL
-│   │   ├── repository.ts  # FileMetadata 表读写
+│   │   ├── service.ts     # FileService: archive raw JSON / generate download URL
+│   │   ├── repository.ts  # FileMetadata table read/write
 │   │   ├── object-store.ts# S3 putObject / getSignedUrl
 │   │   ├── ids.ts
 │   │   └── types.ts
-│   ├── get-invoices/      # 查询 Lambda 四层，依赖单向：app → service → repository/serializers
-│   ├── sync-erp/          # 同步 Lambda（EventBridge 定时触发）
-│   │   ├── app.ts         # handler，composition root，按 ERP_SOURCE 选 fetcher（默认 Mock）
-│   │   ├── fetcher.ts     # ErpFetcher 接口 + MockErpFetcher；HttpErpFetcher 骨架注释
-│   │   ├── random-fetcher.ts # RandomErpFetcher：现造随机供应商/发票/tombstone（ERP_SOURCE=random）
-│   │   ├── service.ts     # SyncService：读游标→增量拉取→幂等 upsert→tombstone→推进游标
-│   │   └── repository.ts  # SyncRepository：游标读写 + upsert/tombstone
-│   ├── project-raw/       # SQS 投影 Lambda：raw page -> Finance 查询模型
+│   ├── get-invoices/      # Query Lambda four layers, unidirectional dependency: app → service → repository/serializers
+│   ├── sync-erp/          # Sync Lambda (EventBridge scheduled)
+│   │   ├── app.ts         # handler, composition root, picks fetcher by ERP_SOURCE (default Mock)
+│   │   ├── fetcher.ts     # ErpFetcher interface + MockErpFetcher; HttpErpFetcher skeleton comment
+│   │   ├── random-fetcher.ts # RandomErpFetcher: generates random suppliers/invoices/tombstones (ERP_SOURCE=random)
+│   │   ├── service.ts     # SyncService: read cursor → incremental fetch → idempotent upsert → tombstone → advance cursor
+│   │   └── repository.ts  # SyncRepository: cursor read/write + upsert/tombstone
+│   ├── project-raw/       # SQS projection Lambda: raw page -> Finance query model
 │   │   ├── app.ts
 │   │   ├── queue.ts
 │   │   ├── service.ts
 │   │   └── types.ts
-│   ├── authorizer/        # 鉴权 Lambda：统一校验 HTTP API x-api-key（对比 SSM 参数）
+│   ├── authorizer/        # Authorizer Lambda: uniformly validates HTTP API x-api-key (compared against the SSM parameter)
 │   │   └── app.ts
-│   └── ops/               # 运维 Lambda：只读暴露 /sync-runs、/sync-runs/{id}/raw-files、/app-logs
+│   └── ops/               # Ops Lambda: read-only exposure of /sync-runs, /sync-runs/{id}/raw-files, /app-logs
 │       └── app.ts
 ├── seed/
-│   └── seed_data.json     # 查询演示用 seed 数据
-├── src/sync-erp/erp_snapshot.json  # mock ERP 快照（active + deleted），MockErpFetcher 与本地 web mock 共用
-├── scripts/seed.ts        # 幂等写入脚本（BatchWriteCommand）
-├── scripts/sync-local.ts  # 本地 JSON repository 调试同步链路 / 定时模拟
-├── doc/data-model.md      # 表设计文档（PK/SK/GSI 取舍）
+│   └── seed_data.json     # Seed data for query demos
+├── src/sync-erp/erp_snapshot.json  # mock ERP snapshot (active + deleted), shared by MockErpFetcher and the local web mock
+├── scripts/seed.ts        # Idempotent write script (BatchWriteCommand)
+├── scripts/sync-local.ts  # Local JSON repository for debugging the sync pipeline / schedule simulation
+├── doc/data-model.md      # Table design doc (PK/SK/GSI trade-offs)
 ├── tests/
-│   ├── get-invoices.test.ts  # 查询四层单元测试（vitest + aws-sdk-client-mock）
-│   ├── sync-erp.test.ts      # 同步链路测试
-│   └── authorizer.test.ts    # HTTP API authorizer 测试
-└── web/                   # 前端演示（可选，见下）
+│   ├── get-invoices.test.ts  # Query four-layer unit tests (vitest + aws-sdk-client-mock)
+│   ├── sync-erp.test.ts      # Sync pipeline tests
+│   └── authorizer.test.ts    # HTTP API authorizer tests
+└── web/                   # Frontend demo (optional, see below)
 ```
 
-> `web/` 为可选演示工具，仅在时间充裕时本地 `npm run dev` 演示，**不是主交付物**。
-> 后端 API 才是核心交付（前端契约不变，`amount` 仍是 string）。
+> `web/` is an optional demo tool, only run locally with `npm run dev` when time permits, **not the main deliverable**.
+> The backend API is the core deliverable (the frontend contract is unchanged, `amount` is still a string).
