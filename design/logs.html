@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Campfire 财务同步后台 · 日志</title>
+  <link rel="stylesheet" href="assets/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="index.html"><span class="mark">C</span><span><strong>Campfire ERP</strong><span>Finance operations</span></span></a>
+      <nav class="nav"><a href="index.html">总览 <small>01</small></a><a href="jobs.html">定时任务 <small>02</small></a><a href="invoices.html">发票 <small>03</small></a><a class="active" href="logs.html">日志 <small>04</small></a><a href="settings.html">设置 <small>05</small></a></nav>
+      <div class="sidebar-foot"><b>排障目标</b><p>展示 trace id、请求摘要、错误分类，便于解释代码习惯。</p></div>
+    </aside>
+    <main class="main">
+      <header class="topbar">
+        <div><div class="crumb">/ close-management / audit-logs</div><h1>审计日志</h1><p class="page-note">保留 trace id、任务名、错误分类和重试说明，方便面试官判断可观测性与排障思路。</p></div>
+        <div class="top-actions"><button class="btn danger">清理 30 天前日志</button><div class="language-switch" role="group" aria-label="语言切换"><button type="button" class="active" data-lang-option="zh">中</button><button type="button" data-lang-option="en">EN</button></div></div>
+      </header>
+      <section class="panel">
+        <div class="toolbar">
+          <input class="field" data-filter="#log-events" placeholder="搜索 trace、任务、错误类型" />
+          <select class="field" data-status-filter="#log-events"><option value="">全部级别</option><option value="success">success</option><option value="warn">warn</option><option value="error">error</option></select>
+        </div>
+        <div class="timeline" id="log-events">
+          <div class="event" data-row data-row-status="success"><time>04:12:18</time><div><b>query-index.refresh</b><div class="help">trace_9fd2 · refreshed invoice_search_idx · 38 records</div></div><span class="status ok">success</span></div>
+          <div class="event" data-row data-row-status="success"><time>04:12:16</time><div><b>invoices.normalize</b><div class="help">trace_8ac1 · amount_due decimal normalized · 6 seed rows</div></div><span class="status ok">success</span></div>
+          <div class="event" data-row data-row-status="warn"><time>04:10:04</time><div><b>vendors.seed</b><div class="help">trace_6bb4 · skipped external pull because exercise mode is enabled</div></div><span class="status warn">warn</span></div>
+          <div class="event" data-row data-row-status="error"><time>昨日 20:10:08</time><div><b>invoices.pull</b><div class="help">trace_f11a · retry #1 · simulated 429 response for backoff test</div></div><span class="status danger">error</span></div>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script src="assets/app.js"></script>
+</body>
+</html>

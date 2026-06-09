@@ -1,0 +1,65 @@
+{
+  "suppliers": [
+    {
+      "supplier_id": "SUP001",
+      "name": "Acme Supplies",
+      "email": "billing@acme.example",
+      "phone": "+1-555-0100",
+      "tax_id": "US-123456789",
+      "invoices": [
+        {
+          "invoice_id": "INV001",
+          "amount": "10.00",
+          "currency": "USD",
+          "issue_date": "2026-01-15",
+          "status": "PAID"
+        },
+        {
+          "invoice_id": "INV002",
+          "amount": "1234.56",
+          "currency": "USD",
+          "issue_date": "2026-06-08",
+          "status": "PENDING"
+        },
+        {
+          "invoice_id": "INV003",
+          "amount": "89.90",
+          "currency": "EUR",
+          "issue_date": "2026-03-22",
+          "status": "OVERDUE"
+        }
+      ]
+    },
+    {
+      "supplier_id": "SUP002",
+      "name": "Globex Corporation",
+      "email": "ap@globex.example",
+      "phone": "+1-555-0200",
+      "tax_id": "US-987654321",
+      "invoices": [
+        {
+          "invoice_id": "INV100",
+          "amount": "5000.00",
+          "currency": "USD",
+          "issue_date": "2026-05-01",
+          "status": "PAID"
+        },
+        {
+          "invoice_id": "INV101",
+          "amount": "750.25",
+          "currency": "GBP",
+          "issue_date": "2026-05-30",
+          "status": "PENDING"
+        }
+      ]
+    },
+    {
+      "supplier_id": "SUP003",
+      "name": "Initech (no invoices yet)",
+      "email": "finance@initech.example",
+      "phone": "+1-555-0300",
+      "tax_id": "US-555000111",
+      "invoices": []
+    }
+  ]
+}

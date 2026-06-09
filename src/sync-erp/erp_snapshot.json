@@ -1,0 +1,84 @@
+{
+  "suppliers": [
+    {
+      "id": "SUP001",
+      "name": "Acme Supplies",
+      "email": "billing@acme.example",
+      "phone": "+1-555-0100",
+      "tax_id": "US-123456789",
+      "last_modified_at": "2026-06-08T10:00:00Z"
+    },
+    {
+      "id": "SUP002",
+      "name": "Globex Corporation",
+      "email": "ap@globex.example",
+      "phone": "+1-555-0200",
+      "tax_id": "US-987654321",
+      "last_modified_at": "2026-05-30T09:00:00Z"
+    },
+    {
+      "id": "SUP003",
+      "name": "Initech (no invoices yet)",
+      "email": "finance@initech.example",
+      "phone": "+1-555-0300",
+      "tax_id": "US-555000111",
+      "last_modified_at": "2026-04-01T08:00:00Z"
+    }
+  ],
+  "invoices": [
+    {
+      "id": "INV001",
+      "supplier_id": "SUP001",
+      "amount": "10.00",
+      "currency": "USD",
+      "issue_date": "2026-01-15",
+      "status": "PAID",
+      "last_modified_at": "2026-01-15T12:00:00Z"
+    },
+    {
+      "id": "INV002",
+      "supplier_id": "SUP001",
+      "amount": "1234.56",
+      "currency": "USD",
+      "issue_date": "2026-06-08",
+      "status": "PENDING",
+      "last_modified_at": "2026-06-08T10:00:00Z"
+    },
+    {
+      "id": "INV003",
+      "supplier_id": "SUP001",
+      "amount": "89.90",
+      "currency": "EUR",
+      "issue_date": "2026-03-22",
+      "status": "OVERDUE",
+      "last_modified_at": "2026-03-22T14:30:00Z"
+    },
+    {
+      "id": "INV100",
+      "supplier_id": "SUP002",
+      "amount": "5000.00",
+      "currency": "USD",
+      "issue_date": "2026-05-01",
+      "status": "PAID",
+      "last_modified_at": "2026-05-01T11:00:00Z"
+    },
+    {
+      "id": "INV101",
+      "supplier_id": "SUP002",
+      "amount": "750.25",
+      "currency": "GBP",
+      "issue_date": "2026-05-30",
+      "status": "PENDING",
+      "last_modified_at": "2026-05-30T09:00:00Z"
+    }
+  ],
+  "deleted_invoices": [
+    {
+      "id": "INV999",
+      "supplier_id": "SUP001",
+      "issue_date": "2025-12-01",
+      "deleted_at": "2026-06-07T16:00:00Z",
+      "last_modified_at": "2026-06-07T16:00:00Z"
+    }
+  ]
+}

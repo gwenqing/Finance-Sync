@@ -1,0 +1,10 @@
+{
+  "name": "eventbridge-demo-fn",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Deployable EventBridge Schedule demo function. esbuild must live here because SAM resolves build dependencies from CodeUri.",
+  "devDependencies": {
+    "esbuild": "^0.24.2"
+  }
+}

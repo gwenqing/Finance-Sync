@@ -1,0 +1,10 @@
+{
+  "name": "api-demo-fn",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Deployable Lambda function (HTTP API) for the SAM esbuild build. esbuild must live here because SAM looks for it in the function's CodeUri.",
+  "devDependencies": {
+    "esbuild": "^0.24.2"
+  }
+}

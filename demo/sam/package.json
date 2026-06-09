@@ -1,0 +1,10 @@
+{
+  "name": "sam-demo-fn",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Deployable Lambda function (HTTP API -> DynamoDB) for the SAM esbuild build. The @aws-sdk/* packages are marked External in template.yaml because the nodejs20.x runtime already provides them.",
+  "devDependencies": {
+    "esbuild": "^0.24.2"
+  }
+}

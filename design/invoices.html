@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Campfire 财务同步后台 · 发票</title>
+  <link rel="stylesheet" href="assets/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="index.html"><span class="mark">C</span><span><strong>Campfire ERP</strong><span>Finance operations</span></span></a>
+      <nav class="nav"><a href="index.html">总览 <small>01</small></a><a href="jobs.html">定时任务 <small>02</small></a><a class="active" href="invoices.html">发票 <small>03</small></a><a href="logs.html">日志 <small>04</small></a><a href="settings.html">设置 <small>05</small></a></nav>
+      <div class="sidebar-foot"><b>查询接口</b><p>支持状态、客户名、合同号组合筛选，返回分页结构。</p></div>
+    </aside>
+    <main class="main">
+      <header class="topbar">
+        <div><div class="crumb">/ revenue / invoices</div><h1>发票与应收查询</h1><p class="page-note">用于验证查询接口设计：状态、客户、合同号筛选，金额字段使用 tabular numerics 保持财务表格可读性。</p></div>
+        <div class="top-actions"><button class="btn" data-copy="#invoice-response"><span class="icon">⧉</span>复制响应</button><button class="btn primary">导出 CSV</button><div class="language-switch" role="group" aria-label="语言切换"><button type="button" class="active" data-lang-option="zh">中</button><button type="button" data-lang-option="en">EN</button></div></div>
+      </header>
+      <section class="panel">
+        <div class="toolbar">
+          <div class="filters">
+            <input class="field" data-filter="#invoice-table" placeholder="搜索客户、发票号、合同号" />
+            <select class="field" data-status-filter="#invoice-table">
+              <option value="">全部状态</option><option value="open">open</option><option value="paid">paid</option><option value="overdue">overdue</option>
+            </select>
+          </div>
+          <span class="status neutral">seed rows: 6</span>
+        </div>
+        <div class="table-wrap">
+          <table id="invoice-table">
+            <thead><tr><th>发票</th><th>客户</th><th>合同</th><th>日期</th><th>到期</th><th>总额</th><th>待收</th><th>状态</th></tr></thead>
+            <tbody>
+              <tr data-row data-row-status="open"><td><div class="row-title">INV-202606-014</div></td><td>Northstar AI</td><td class="num">CTR-24899</td><td class="num">2026-06-01</td><td class="num">2026-07-01</td><td class="num">$12,800.00</td><td class="num">$12,800.00</td><td><span class="status warn">open</span></td></tr>
+              <tr data-row data-row-status="paid"><td><div class="row-title">INV-202605-033</div></td><td>Vertex Labs</td><td class="num">CTR-24412</td><td class="num">2026-05-18</td><td class="num">2026-06-17</td><td class="num">$8,420.00</td><td class="num">$0.00</td><td><span class="status ok">paid</span></td></tr>
+              <tr data-row data-row-status="overdue"><td><div class="row-title">INV-202605-021</div></td><td>Meridian Health</td><td class="num">CTR-23910</td><td class="num">2026-05-06</td><td class="num">2026-06-05</td><td class="num">$19,300.00</td><td class="num">$19,300.00</td><td><span class="status danger">overdue</span></td></tr>
+              <tr data-row data-row-status="open"><td><div class="row-title">INV-202606-006</div></td><td>Acme Robotics</td><td class="num">CTR-25002</td><td class="num">2026-06-03</td><td class="num">2026-07-03</td><td class="num">$4,900.00</td><td class="num">$4,900.00</td><td><span class="status warn">open</span></td></tr>
+              <tr data-row data-row-status="paid"><td><div class="row-title">INV-202604-097</div></td><td>Northstar AI</td><td class="num">CTR-24899</td><td class="num">2026-04-28</td><td class="num">2026-05-28</td><td class="num">$12,800.00</td><td class="num">$0.00</td><td><span class="status ok">paid</span></td></tr>
+              <tr data-row data-row-status="open"><td><div class="row-title">INV-202606-018</div></td><td>Bluebird Foods</td><td class="num">CTR-25204</td><td class="num">2026-06-05</td><td class="num">2026-07-05</td><td class="num">$6,100.00</td><td class="num">$6,100.00</td><td><span class="status warn">open</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+      <section class="panel" style="margin-top:14px">
+        <div class="panel-head"><div><div class="panel-title">当前筛选响应</div><div class="panel-sub">用于说明查询接口结构，不伪造外部接入</div></div></div>
+        <pre class="codebox" id="invoice-response">GET /api/invoices?status=open&amp;customer=Northstar%20AI
+{
+  "count": 1,
+  "results": [{ "invoice_number": "INV-202606-014", "status": "open" }]
+}</pre>
+      </section>
+    </main>
+  </div>
+  <script src="assets/app.js"></script>
+</body>
+</html>

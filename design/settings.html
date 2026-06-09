@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Campfire 财务同步后台 · 设置</title>
+  <link rel="stylesheet" href="assets/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="index.html"><span class="mark">C</span><span><strong>Campfire ERP</strong><span>Finance operations</span></span></a>
+      <nav class="nav"><a href="index.html">总览 <small>01</small></a><a href="jobs.html">定时任务 <small>02</small></a><a href="invoices.html">发票 <small>03</small></a><a href="logs.html">日志 <small>04</small></a><a class="active" href="settings.html">设置 <small>05</small></a></nav>
+      <div class="sidebar-foot"><b>AWS 部署</b><p>展示环境变量、Lambda 资源、告警策略的最小配置。</p></div>
+    </aside>
+    <main class="main">
+      <header class="topbar">
+        <div><div class="crumb">/ platform / deployment</div><h1>平台配置</h1><p class="page-note">把 AWS 部署、密钥注入、调度规则和练习模式集中在一处，避免原型只停留在静态页面。</p></div>
+        <div class="top-actions"><button class="btn" data-validate>校验连接</button><button class="btn primary">保存配置</button><div class="language-switch" role="group" aria-label="语言切换"><button type="button" class="active" data-lang-option="zh">中</button><button type="button" data-lang-option="en">EN</button></div></div>
+      </header>
+      <section class="grid cols-2">
+        <article class="panel pad">
+          <div class="panel-title">Campfire API</div>
+          <div class="settings-form">
+            <div class="form-row"><div><label>Base URL</label><div class="help">练习中不会真实请求外部接口</div></div><input class="field" data-required value="https://api.meetcampfire.com" /></div>
+            <div class="form-row"><div><label>API Key</label><div class="help">部署时从 AWS Secrets Manager 注入</div></div><input class="field" data-required value="campfire_test_••••••" /></div>
+            <div class="form-row"><div><label>Exercise mode</label><div class="help">启用后仅使用 seed 数据</div></div><button class="switch" aria-label="练习模式已开启"><span></span></button></div>
+          </div>
+        </article>
+        <article class="panel pad">
+          <div class="panel-title">部署参数</div>
+          <div class="settings-form">
+            <div class="form-row"><div><label>AWS Region</label><div class="help">Lambda + EventBridge + DynamoDB</div></div><select class="field"><option>us-east-1</option><option>us-west-2</option></select></div>
+            <div class="form-row"><div><label>Memory</label><div class="help">足够处理 seed 查询与批量同步</div></div><select class="field"><option>512 MB</option><option>1024 MB</option></select></div>
+            <div class="form-row"><div><label>告警邮箱</label><div class="help">失败两次后发送通知</div></div><input class="field" value="finance-ops@example.com" /></div>
+          </div>
+        </article>
+      </section>
+      <section class="panel" style="margin-top:14px">
+        <div class="panel-head">
+          <div><div class="panel-title">部署检查</div><div class="panel-sub">面向 AWS Lambda + EventBridge 的最小上线清单</div></div>
+          <span class="status ok">ready</span>
+        </div>
+        <pre class="codebox">CAMPFIRE_API_BASE=https://api.meetcampfire.com
+CAMPFIRE_EXERCISE_MODE=true
+DATABASE_TABLE=campfire_finance_seed
+EVENTBRIDGE_RULE=campfire-sync-every-4-hours
+LOG_RETENTION_DAYS=30</pre>
+      </section>
+    </main>
+  </div>
+  <script src="assets/app.js"></script>
+</body>
+</html>

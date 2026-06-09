@@ -1,0 +1,2 @@
+我写的是使用Python，但是能力允许尽量用Nodejs
+以写出来为目标，s3和nodejs尽量

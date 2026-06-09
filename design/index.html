@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Campfire 财务同步后台 · 总览</title>
+  <link rel="stylesheet" href="assets/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="index.html" aria-label="返回总览">
+        <span class="mark">C</span>
+        <span><strong>Campfire ERP</strong><span>Finance operations</span></span>
+      </a>
+      <nav class="nav" aria-label="主导航">
+        <a class="active" href="index.html">总览 <small>01</small></a>
+        <a href="jobs.html">定时任务 <small>02</small></a>
+        <a href="invoices.html">发票 <small>03</small></a>
+        <a href="logs.html">日志 <small>04</small></a>
+        <a href="settings.html">设置 <small>05</small></a>
+      </nav>
+      <div class="sidebar-foot">
+        <b>运行模式</b>
+        <p>练习环境启用 seed 数据，保留真实同步链路与部署配置。</p>
+      </div>
+    </aside>
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <div class="crumb">/ finance-ops / close-period / 2026-06</div>
+          <h1>财务同步与应收工作台</h1>
+          <p class="page-note">面向入职练习的可运行后台原型：用 seed 数据呈现合同、发票、同步任务、审计日志和 AWS 部署配置，不伪造真实外部接入。</p>
+        </div>
+        <div class="top-actions">
+          <button class="btn" data-copy="#api-sample"><span class="icon">⧉</span>复制查询响应</button>
+          <a class="btn primary" href="jobs.html"><span class="icon">RUN</span>运行同步</a>
+          <div class="language-switch" role="group" aria-label="语言切换">
+            <button type="button" class="active" data-lang-option="zh">中</button>
+            <button type="button" data-lang-option="en">EN</button>
+          </div>
+        </div>
+      </header>
+
+      <section class="workbench" aria-label="ERP 工作台状态">
+        <div class="context-bar">
+          <div class="context-cell"><span>账期</span><strong>2026-06</strong><em>Open · 还剩 4 天关账</em></div>
+          <div class="context-cell"><span>法人实体</span><strong>US Parent</strong><em>USD · seed tenant</em></div>
+          <div class="context-cell"><span>应收余额</span><strong class="num">$43,100</strong><em>3 张 open，1 张 overdue</em></div>
+          <div class="context-cell"><span>同步健康度</span><strong>正常</strong><em>最近 24h 无失败重试</em></div>
+        </div>
+        <aside class="ops-panel">
+          <div class="ops-head">
+            <div><div class="panel-title">待处理队列</div><div class="panel-sub">按财务风险排序</div></div>
+            <span class="status warn">4 open</span>
+          </div>
+          <div class="ops-list">
+            <div class="ops-row"><time>AR</time><div><b>逾期发票需跟进</b><div class="help">Meridian Health · INV-202605-021</div></div><span class="status danger">$19.3k</span></div>
+            <div class="ops-row"><time>SYNC</time><div><b>供应商 seed 已跳过</b><div class="help">exercise mode 阻止外部拉取</div></div><span class="status warn">skipped</span></div>
+            <div class="ops-row"><time>API</time><div><b>查询响应可复核</b><div class="help">GET /api/invoices 返回分页结构</div></div><span class="status ok">ready</span></div>
+          </div>
+        </aside>
+      </section>
+
+      <section class="grid cols-4" aria-label="关键指标">
+        <div class="metric"><span>合同 seed</span><strong>12</strong><em>3 个客户，2 种币种</em></div>
+        <div class="metric"><span>发票记录</span><strong>38</strong><em>open / paid / overdue</em></div>
+        <div class="metric"><span>最近同步</span><strong>04:12</strong><em>EventBridge cron 成功</em></div>
+        <div class="metric"><span>查询延迟</span><strong>82ms</strong><em>本地 seed API</em></div>
+      </section>
+
+      <section class="grid cols-2" style="margin-top:14px">
+        <article class="panel">
+          <div class="panel-head">
+          <div><div class="panel-title">数据模型边界</div><div class="panel-sub">练习范围内的最小可用 ERP 模型</div></div>
+            <span class="status ok">ready</span>
+          </div>
+          <div class="pad schema-list">
+            <div class="schema-item"><div><b>Contract</b><div class="help">客户、部门、合同金额、已开票/未开票</div></div><code>contracts</code></div>
+            <div class="schema-item"><div><b>Invoice</b><div class="help">发票号、日期、到期日、金额、状态</div></div><code>invoices</code></div>
+            <div class="schema-item"><div><b>SyncJob</b><div class="help">任务类型、触发方式、运行结果、耗时</div></div><code>sync_jobs</code></div>
+            <div class="schema-item"><div><b>AuditLog</b><div class="help">请求、响应、错误堆栈、操作者</div></div><code>audit_logs</code></div>
+          </div>
+        </article>
+
+        <article class="panel">
+          <div class="panel-head">
+          <div><div class="panel-title">查询接口示例</div><div class="panel-sub">面试官可直接检查接口输出结构</div></div>
+            <span class="status neutral">GET /api/invoices</span>
+          </div>
+          <pre class="codebox" id="api-sample">{
+  "count": 3,
+  "filters": { "status": "open", "customer": "Northstar AI" },
+  "results": [
+    {
+      "invoice_number": "INV-202606-014",
+      "contract_id": "CTR-24899",
+      "client_name": "Northstar AI",
+      "total_amount": "12800.00",
+      "amount_due": "12800.00",
+      "status": "open"
+    }
+  ]
+}</pre>
+        </article>
+      </section>
+
+      <section class="panel" style="margin-top:14px">
+        <div class="panel-head">
+          <div><div class="panel-title">今日同步流水</div><div class="panel-sub">从定时任务到查询接口的完整链路</div></div>
+          <a class="btn ghost" href="logs.html">查看日志</a>
+        </div>
+        <div class="timeline">
+          <div class="event"><time>04:12:08</time><div><b>contracts.pull 完成</b><div class="help">更新 12 条合同 seed，软删除过滤策略通过</div></div><span class="status ok">success</span></div>
+          <div class="event"><time>04:12:16</time><div><b>invoices.normalize 完成</b><div class="help">标准化 invoice_number、amount_due、due_date</div></div><span class="status ok">success</span></div>
+          <div class="event"><time>04:12:18</time><div><b>query-index.refresh 完成</b><div class="help">发票列表查询缓存刷新，TTL 15 分钟</div></div><span class="status ok">success</span></div>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script src="assets/app.js"></script>
+</body>
+</html>

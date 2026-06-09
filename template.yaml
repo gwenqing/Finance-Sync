@@ -1,0 +1,874 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Campfire ERP 财务数据查询服务 —— 按 supplier_id 查询发票，外加 ERP 增量同步骨架。
+  业务 DynamoDB 表 + 文件元数据表 + 同步状态表 + S3 原文归档，全部资源由 SAM 定义。
+
+# --------------------------------------------------------------------------- #
+# 参数：CORS 允许源 + 同步频率，部署时可覆盖
+# --------------------------------------------------------------------------- #
+Parameters:
+  CorsAllowOrigin:
+    Type: String
+    Default: "http://localhost:5173"
+    Description: >
+      允许跨域访问的前端源。默认本地 Vite dev server。
+      生产环境应替换成真实前端域名，不要用 "*"。
+  SyncSchedule:
+    Type: String
+    Default: "rate(5 minutes)"
+    Description: >
+      同步 Lambda 的触发频率（EventBridge schedule 表达式）。
+      默认每 5 分钟一次；增量同步幂等，频率可按数据新鲜度需求调整。
+  LogRetentionDays:
+    Type: Number
+    Default: 14
+    Description: CloudWatch Logs 保留天数，避免练习环境日志无限增长。
+  ErpSource:
+    Type: String
+    Default: mock
+    AllowedValues:
+      - mock
+      - random
+    Description: >
+      同步 Lambda 的 ERP 数据来源（composition root 按此切换 fetcher）：
+      mock = 读本地 seed 快照（默认，守住「不真接入」前提）；
+      random = 每轮现造随机供应商/发票/tombstone，验证增量与投影在变化数据下的行为。
+      未来接真实 Campfire 时再扩展为 http，并把 API key 放 SSM SecureString。
+  ApiAccessKey:
+    Type: String
+    NoEcho: true
+    Default: "1234"
+    Description: >
+      HTTP API 的统一访问 key。部署时通过 --parameter-overrides 传入；模板会把它写进 SSM，
+      运行时由 authorizer Lambda 按需读取，不进任何 Lambda 的环境变量明文。
+      生产环境应替换为 Cognito/JWT/IAM 等用户级鉴权；这里用高熵 key 先收口所有路由。
+  AlarmNotificationEmail:
+    Type: String
+    Default: ""
+    Description: >
+      告警邮件订阅地址。留空时仍创建 SNS topic 并把 alarm actions 指向 topic，
+      但不会自动创建邮件订阅。
+
+Conditions:
+  HasAlarmNotificationEmail: !Not [!Equals [!Ref AlarmNotificationEmail, ""]]
+
+# --------------------------------------------------------------------------- #
+# 全局：Lambda 默认配置，避免在每个函数里重复
+# Node 函数统一用 esbuild 打包（TypeScript → 单文件 ESM），无需手动 tsc。
+# --------------------------------------------------------------------------- #
+Globals:
+  Function:
+    Runtime: nodejs20.x
+    MemorySize: 128
+    Timeout: 10
+    Tracing: Active
+    Architectures:
+      - arm64
+    Environment:
+      Variables:
+        LOG_LEVEL: info
+        METRICS_NAMESPACE: CampfireFinance
+
+Resources:
+  AlarmNotificationTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "${AWS::StackName}-alarms"
+      DisplayName: !Sub "${AWS::StackName} alarms"
+
+  AlarmNotificationSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlarmNotificationEmail
+    Properties:
+      TopicArn: !Ref AlarmNotificationTopic
+      Protocol: email
+      Endpoint: !Ref AlarmNotificationEmail
+
+  # ------------------------------------------------------------------------- #
+  # DynamoDB 业务表：只存供应商 + 发票查询摘要，PK/SK 复合主键，按需计费
+  # ------------------------------------------------------------------------- #
+  FinanceTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "${AWS::StackName}-CampfireFinance"
+      BillingMode: PAY_PER_REQUEST
+      # 时间点恢复（PITR）：保留过去 35 天任意秒级快照，可恢复误删/误写。
+      # 业务表是查询投影（理论可由 S3 raw 重放重建），仍开启以兜底人为误操作。
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+
+  FileMetadataTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "${AWS::StackName}-FileMetadata"
+      BillingMode: PAY_PER_REQUEST
+      # PITR：file_id → S3 path 的映射丢失会导致原文无法追溯，开启兜底。
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: file_id
+          AttributeType: S
+        - AttributeName: sync_run_id
+          AttributeType: S
+        - AttributeName: created_at
+          AttributeType: S
+      KeySchema:
+        - AttributeName: file_id
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: SyncRunCreatedAtIndex
+          KeySchema:
+            - AttributeName: sync_run_id
+              KeyType: HASH
+            - AttributeName: created_at
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  SyncStateTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "${AWS::StackName}-SyncState"
+      BillingMode: PAY_PER_REQUEST
+      # PITR：游标（CURSOR#）一旦误删/误覆盖会触发全量重拉，开启兜底。
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: sync_key
+          AttributeType: S
+        - AttributeName: entity_type
+          AttributeType: S
+        - AttributeName: started_at
+          AttributeType: S
+        - AttributeName: updated_at
+          AttributeType: S
+      KeySchema:
+        - AttributeName: sync_key
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        # 注意：DynamoDB 限制每次 UpdateTable 只能新建一个 GSI。
+        # 首次创建这两个 GSI 时需分两趟部署（先 EntityStartedAtIndex，ACTIVE 后再加
+        # EntityUpdatedAtIndex）。两者均已就位后，常规部署不再触发 GSI 变更，可一次过。
+        - IndexName: EntityStartedAtIndex
+          KeySchema:
+            - AttributeName: entity_type
+              KeyType: HASH
+            - AttributeName: started_at
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: EntityUpdatedAtIndex
+          KeySchema:
+            - AttributeName: entity_type
+              KeyType: HASH
+            - AttributeName: updated_at
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  # HTTP API 统一访问 key，存为 SSM 参数（不进 Lambda 环境变量明文）。
+  # authorizer Lambda 运行时按 name 读取并解密，与请求头 x-api-key 做常量时间比较。
+  ApiAccessKeyParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/${AWS::StackName}/api-access-key"
+      Type: String
+      Value: !Ref ApiAccessKey
+      Description: >
+        HTTP API 统一访问 key。注：CloudFormation 暂不支持创建 SecureString 类型，
+        这里用 String 承载；生产应改用 SecureString（控制台/CLI 预置或自定义资源）
+        并保持 authorizer 的 WithDecryption 读取方式。
+
+  RawArchiveBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireRawArchiveAfter90Days
+            Status: Enabled
+            ExpirationInDays: 90
+
+  # ------------------------------------------------------------------------- #
+  # 前端静态托管：私有 S3 bucket + CloudFront(OAC) 回源
+  # bucket 保持完全私有（不开静态网站托管、不放公读策略），只允许本 distribution
+  # 通过 OAC 读取；HTTPS、CDN 缓存、SPA 路由兜底都由 CloudFront 承担。
+  # 构建产物用 `aws s3 sync web/dist s3://<bucket>` 上传，详见 README。
+  # ------------------------------------------------------------------------- #
+  WebBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  # 只允许 CloudFront distribution 通过 OAC 读取 WebBucket 的对象。
+  # 条件键 AWS:SourceArn 锁定到本 distribution，杜绝其他来源借道。
+  WebBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref WebBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowCloudFrontOACRead
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub "${WebBucket.Arn}/*"
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub "arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${WebDistribution}"
+
+  # Origin Access Control：CloudFront 以 SigV4 签名访问 S3，替代已弃用的 OAI。
+  WebOriginAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub "${AWS::StackName}-web-oac"
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  WebDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Sub "${AWS::StackName} 前端静态站点"
+        DefaultRootObject: index.html
+        PriceClass: PriceClass_100
+        HttpVersion: http2
+        Origins:
+          - Id: WebBucketOrigin
+            DomainName: !GetAtt WebBucket.RegionalDomainName
+            OriginAccessControlId: !Ref WebOriginAccessControl
+            S3OriginConfig:
+              # OAC 模式下 OriginAccessIdentity 必须留空字符串。
+              OriginAccessIdentity: ""
+        DefaultCacheBehavior:
+          TargetOriginId: WebBucketOrigin
+          ViewerProtocolPolicy: redirect-to-https
+          Compress: true
+          AllowedMethods:
+            - GET
+            - HEAD
+          CachedMethods:
+            - GET
+            - HEAD
+          # AWS 托管 CachingOptimized 策略 ID（固定常量），免去自定义 cache policy。
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+        # SPA 路由兜底：S3 对未知 key 返回 403/404，统一改写回 index.html 交给前端路由。
+        CustomErrorResponses:
+          - ErrorCode: 403
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+            ErrorCachingMinTTL: 10
+          - ErrorCode: 404
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+            ErrorCachingMinTTL: 10
+        ViewerCertificate:
+          # 用 CloudFront 默认 *.cloudfront.net 证书；接自定义域名时改挂 ACM 证书。
+          CloudFrontDefaultCertificate: true
+
+  ProjectionDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${AWS::StackName}-projection-dlq"
+      MessageRetentionPeriod: 1209600
+
+  # 缺陷 C：同步 Lambda 异步调用（EventBridge 触发）彻底失败后的死信去向。
+  # 与投影 DLQ 区分职责：这条收 Ingest 自身彻底失败的事件，留存 14 天供排查/重放。
+  SyncErpAsyncDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${AWS::StackName}-sync-erp-async-dlq"
+      MessageRetentionPeriod: 1209600
+
+  ProjectionQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${AWS::StackName}-projection"
+      VisibilityTimeout: 120
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt ProjectionDeadLetterQueue.Arn
+        maxReceiveCount: 3
+
+  # ------------------------------------------------------------------------- #
+  # HTTP API：发票查询 + 文件下载加签 URL，带 CORS 配置
+  # ------------------------------------------------------------------------- #
+  FinanceHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins:
+          # 本地 Vite dev server（可由 CorsAllowOrigin 参数覆盖）+ 部署后的 CloudFront 源。
+          # CloudFront 域名由 AWS 生成，用 !Sub 引用其 DomainName，浏览器从静态站点
+          # 发起的请求才不会被 CORS 拦截。
+          - !Ref CorsAllowOrigin
+          - !Sub "https://${WebDistribution.DomainName}"
+        AllowMethods:
+          - GET
+        AllowHeaders:
+          - Content-Type
+          - x-api-key
+      Auth:
+        # Lambda 请求型授权器：统一校验所有 HTTP 路由的 x-api-key 请求头。
+        DefaultAuthorizer: ApiAccessAuthorizer
+        Authorizers:
+          ApiAccessAuthorizer:
+            FunctionArn: !GetAtt ApiAccessAuthorizerFunction.Arn
+            AuthorizerPayloadFormatVersion: "2.0"
+            EnableSimpleResponses: true
+            # 把 x-api-key 作为 identity source：缺失该头时 API Gateway 直接 401，
+            # 不必调用 authorizer（省一次冷启动）。
+            Identity:
+              Headers:
+                - x-api-key
+
+  # ------------------------------------------------------------------------- #
+  # 查询 Lambda：解析 supplier_id → Query 表 → 返回 JSON
+  # 最小权限：仅对本表的只读策略，不给 dynamodb:*
+  # ------------------------------------------------------------------------- #
+  GetInvoicesFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Format: cjs
+        Target: node20
+        Minify: false
+        Sourcemap: true
+        EntryPoints:
+          - get-invoices/app.ts
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-get-invoices"
+      CodeUri: src/
+      Handler: get-invoices/app.handler
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref FinanceTable
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref FinanceTable
+      Events:
+        GetInvoices:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FinanceHttpApi
+            Path: /invoices
+            Method: GET
+
+  # ------------------------------------------------------------------------- #
+  # 同步 Lambda：EventBridge 定时触发 → 从 ERP(mock) 增量拉取 → 归档 raw page 并投递 SQS
+  # 权限拆分：本函数只写同步状态、文件元数据、S3 raw 和 SQS，不直接写业务查询表。
+  # 真接 Campfire 时，API key 应放 SSM Parameter Store，再补一条 SSM 读权限。
+  # 同步超时放宽到 60s（翻页拉取可能耗时长于查询）。
+  # ------------------------------------------------------------------------- #
+  SyncErpFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Format: cjs
+        Target: node20
+        Minify: false
+        Sourcemap: true
+        EntryPoints:
+          - sync-erp/app.ts
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-sync-erp"
+      CodeUri: src/
+      Handler: sync-erp/app.handler
+      Timeout: 60
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref FinanceTable
+          SYNC_STATE_TABLE: !Ref SyncStateTable
+          FILE_METADATA_TABLE: !Ref FileMetadataTable
+          RAW_ARCHIVE_BUCKET: !Ref RawArchiveBucket
+          PROJECTION_QUEUE_URL: !Ref ProjectionQueue
+          ERP_SOURCE: !Ref ErpSource
+      # 缺陷 C 修复：EventBridge 异步调用同步函数，抛错后 Lambda 默认异步重试 2 次即丢弃。
+      # 配 EventInvokeConfig 把彻底失败的事件投递到专用 DLQ（OnFailure destination），
+      # 平台层面的失败有死信去向，可观测、可重放，与 SyncErpAsyncDlqAlarm 告警链路打通。
+      EventInvokeConfig:
+        MaximumRetryAttempts: 2
+        MaximumEventAgeInSeconds: 3600
+        DestinationConfig:
+          OnFailure:
+            Type: SQS
+            Destination: !GetAtt SyncErpAsyncDeadLetterQueue.Arn
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref SyncStateTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref FileMetadataTable
+        - SQSSendMessagePolicy:
+            QueueName: !GetAtt ProjectionQueue.QueueName
+        - SQSSendMessagePolicy:
+            QueueName: !GetAtt SyncErpAsyncDeadLetterQueue.QueueName
+        - Statement:
+            Effect: Allow
+            Action:
+              - s3:PutObject
+            Resource: !Sub "${RawArchiveBucket.Arn}/raw/erp/*"
+      Events:
+        ScheduledSync:
+          Type: Schedule
+          Properties:
+            Schedule: !Ref SyncSchedule
+            Description: 定时触发 ERP 财务数据增量同步
+            Enabled: true
+
+  ProjectRawFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Format: cjs
+        Target: node20
+        Minify: false
+        Sourcemap: true
+        EntryPoints:
+          - project-raw/app.ts
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-project-raw"
+      CodeUri: src/
+      Handler: project-raw/app.handler
+      Timeout: 60
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref FinanceTable
+          SYNC_STATE_TABLE: !Ref SyncStateTable
+          FILE_METADATA_TABLE: !Ref FileMetadataTable
+          RAW_ARCHIVE_BUCKET: !Ref RawArchiveBucket
+      Policies:
+        - SQSPollerPolicy:
+            QueueName: !GetAtt ProjectionQueue.QueueName
+        - DynamoDBCrudPolicy:
+            TableName: !Ref FinanceTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref SyncStateTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref FileMetadataTable
+        - Statement:
+            Effect: Allow
+            Action:
+              - s3:GetObject
+            Resource: !Sub "${RawArchiveBucket.Arn}/raw/erp/*"
+      Events:
+        ProjectionMessages:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt ProjectionQueue.Arn
+            BatchSize: 5
+            FunctionResponseTypes:
+              - ReportBatchItemFailures
+
+  GetFileDownloadUrlFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Format: cjs
+        Target: node20
+        Minify: false
+        Sourcemap: true
+        EntryPoints:
+          - files/app.ts
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-get-file-download-url"
+      CodeUri: src/
+      Handler: files/app.handler
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref FinanceTable
+          FILE_METADATA_TABLE: !Ref FileMetadataTable
+          RAW_ARCHIVE_BUCKET: !Ref RawArchiveBucket
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref FileMetadataTable
+        - Statement:
+            Effect: Allow
+            Action:
+              - s3:GetObject
+            Resource: !Sub "${RawArchiveBucket.Arn}/raw/erp/*"
+      Events:
+        GetFileDownloadUrl:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FinanceHttpApi
+            Path: /files/{file_id}/download-url
+            Method: GET
+            Auth:
+              Authorizer: ApiAccessAuthorizer
+
+  OpsFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Format: cjs
+        Target: node20
+        Minify: false
+        Sourcemap: true
+        EntryPoints:
+          - ops/app.ts
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-ops"
+      CodeUri: src/
+      Handler: ops/app.handler
+      Environment:
+        Variables:
+          SYNC_STATE_TABLE: !Ref SyncStateTable
+          FILE_METADATA_TABLE: !Ref FileMetadataTable
+          # /app-logs 实时穿透读 CloudWatch Logs Insights 的目标 log group（逗号分隔）。
+          # 这些 group 由 Lambda 平台自动写入，ops 只读、不二次存储。
+          LOG_GROUP_NAMES: !Join
+            - ","
+            - - !Ref GetInvoicesLogGroup
+              - !Ref SyncErpLogGroup
+              - !Ref ProjectRawLogGroup
+              - !Ref GetFileDownloadUrlLogGroup
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref SyncStateTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref FileMetadataTable
+        - Statement:
+            Effect: Allow
+            Action:
+              - dynamodb:Query
+            Resource:
+              - !Sub "${SyncStateTable.Arn}/index/*"
+              - !Sub "${FileMetadataTable.Arn}/index/*"
+        # /app-logs 实时查询 CloudWatch Logs Insights：最小权限限定到本 stack 的 4 个业务 log group。
+        # StartQuery 必须授到 group ARN；GetQueryResults / StopQuery 是账户级动作，按 IAM 惯例用 "*"。
+        - Statement:
+            Effect: Allow
+            Action:
+              - logs:StartQuery
+            Resource:
+              - !GetAtt GetInvoicesLogGroup.Arn
+              - !GetAtt SyncErpLogGroup.Arn
+              - !GetAtt ProjectRawLogGroup.Arn
+              - !GetAtt GetFileDownloadUrlLogGroup.Arn
+        - Statement:
+            Effect: Allow
+            Action:
+              - logs:GetQueryResults
+              - logs:StopQuery
+            Resource: "*"
+      Events:
+        GetSyncRuns:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FinanceHttpApi
+            Path: /sync-runs
+            Method: GET
+        GetAppLogs:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FinanceHttpApi
+            Path: /app-logs
+            Method: GET
+        GetSyncRunRawFiles:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FinanceHttpApi
+            Path: /sync-runs/{sync_run_id}/raw-files
+            Method: GET
+
+  # ------------------------------------------------------------------------- #
+  # 授权器 Lambda：校验 HTTP API 请求头 x-api-key 与 SSM 中的 key 是否一致。
+  # API key 存 SSM（SecureString 语义），运行时按需读取，不进任何函数的环境变量明文。
+  # 最小权限：只读这一条 SSM 参数。
+  # ------------------------------------------------------------------------- #
+  ApiAccessAuthorizerFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Format: cjs
+        Target: node20
+        Minify: false
+        Sourcemap: true
+        EntryPoints:
+          - authorizer/app.ts
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-api-access-authorizer"
+      CodeUri: src/
+      Handler: authorizer/app.handler
+      Environment:
+        Variables:
+          API_KEY_PARAMETER_NAME: !Sub "/${AWS::StackName}/api-access-key"
+      Policies:
+        - Statement:
+            Effect: Allow
+            Action:
+              - ssm:GetParameter
+            Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AWS::StackName}/api-access-key"
+
+  ApiAccessAuthorizerInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref ApiAccessAuthorizerFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${FinanceHttpApi}/authorizers/*"
+
+  # ------------------------------------------------------------------------- #
+  # 可观测性：日志保留 + 基础告警
+  # Lambda 会自动写 CloudWatch Logs；这里显式创建 LogGroup 以控制 retention。
+  # 指标方面，代码输出 CloudWatch EMF 业务指标；这里补 Lambda 平台指标告警。
+  # ------------------------------------------------------------------------- #
+  GetInvoicesLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-get-invoices"
+      RetentionInDays: !Ref LogRetentionDays
+
+  SyncErpLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-sync-erp"
+      RetentionInDays: !Ref LogRetentionDays
+
+  GetFileDownloadUrlLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-get-file-download-url"
+      RetentionInDays: !Ref LogRetentionDays
+
+  ApiAccessAuthorizerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-api-access-authorizer"
+      RetentionInDays: !Ref LogRetentionDays
+
+  ProjectRawLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-project-raw"
+      RetentionInDays: !Ref LogRetentionDays
+
+  OpsLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-ops"
+      RetentionInDays: !Ref LogRetentionDays
+
+  GetInvoicesErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: 查询 Lambda 出现 5xx 级别未预期错误
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref GetInvoicesFunction
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlarmNotificationTopic
+
+  GetInvoicesDurationAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: 查询 Lambda 平均耗时超过 2 秒
+      Namespace: AWS/Lambda
+      MetricName: Duration
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref GetInvoicesFunction
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 2
+      DatapointsToAlarm: 2
+      Threshold: 2000
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlarmNotificationTopic
+
+  SyncErpErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: 同步 Lambda 失败，可能导致 ERP 数据延迟入库
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref SyncErpFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlarmNotificationTopic
+
+  SyncErpThrottleAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: 同步 Lambda 被限流
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref SyncErpFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlarmNotificationTopic
+
+  # 缺陷 C 修复：同步 Lambda 异步调用彻底失败后事件进 SyncErpAsyncDeadLetterQueue，
+  # DLQ 一有可见消息即告警，逼人工排查（run 状态在 SyncState 表，事件原文在 DLQ）。
+  SyncErpAsyncDlqAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: 同步 Lambda 异步调用失败事件进入 DLQ，需要人工排查
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt SyncErpAsyncDeadLetterQueue.QueueName
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlarmNotificationTopic
+
+  ProjectRawErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: raw page 投影 Lambda 失败，可能导致同步 run 无法完成
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ProjectRawFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlarmNotificationTopic
+
+  ProjectionDlqVisibleMessagesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: 投影 DLQ 出现可见消息，需要人工检查并重放 raw page
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt ProjectionDeadLetterQueue.QueueName
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlarmNotificationTopic
+
+# --------------------------------------------------------------------------- #
+# 输出：部署后可见的 API URL 与表名，方便贴进 README / seed 脚本
+# --------------------------------------------------------------------------- #
+Outputs:
+  ApiBaseUrl:
+    Description: HTTP API base URL（拼上 /invoices?supplier_id=xxx 调用）
+    Value: !Sub "https://${FinanceHttpApi}.execute-api.${AWS::Region}.amazonaws.com"
+  InvoicesEndpoint:
+    Description: 发票查询完整端点示例
+    Value: !Sub "https://${FinanceHttpApi}.execute-api.${AWS::Region}.amazonaws.com/invoices?supplier_id=SUP001"
+  TableName:
+    Description: DynamoDB 业务表名（seed 脚本用）
+    Value: !Ref FinanceTable
+  FileMetadataTableName:
+    Description: 文件元数据 DynamoDB 表名
+    Value: !Ref FileMetadataTable
+  SyncStateTableName:
+    Description: 同步状态 DynamoDB 表名
+    Value: !Ref SyncStateTable
+  ProjectionQueueUrl:
+    Description: raw page 投影 SQS 队列 URL
+    Value: !Ref ProjectionQueue
+  ProjectionDeadLetterQueueUrl:
+    Description: raw page 投影 DLQ URL
+    Value: !Ref ProjectionDeadLetterQueue
+  SyncErpAsyncDeadLetterQueueUrl:
+    Description: 同步 Lambda 异步调用失败的 DLQ URL（EventBridge OnFailure destination）
+    Value: !Ref SyncErpAsyncDeadLetterQueue
+  RawArchiveBucketName:
+    Description: ERP 原文归档 S3 bucket
+    Value: !Ref RawArchiveBucket
+  SyncFunctionName:
+    Description: 同步 Lambda 名（可手动 invoke 触发一次同步做演示）
+    Value: !Ref SyncErpFunction
+  MetricsNamespace:
+    Description: 业务指标所在 CloudWatch namespace
+    Value: CampfireFinance
+  AlarmNotificationTopicArn:
+    Description: CloudWatch 告警通知 SNS topic ARN
+    Value: !Ref AlarmNotificationTopic
+  WebBucketName:
+    Description: 前端静态站点 S3 bucket（aws s3 sync web/dist 上传到这里）
+    Value: !Ref WebBucket
+  WebDistributionId:
+    Description: 前端 CloudFront distribution ID（部署后用于 create-invalidation 刷新缓存）
+    Value: !Ref WebDistribution
+  WebUrl:
+    Description: 前端访问地址（CloudFront HTTPS 域名）
+    Value: !Sub "https://${WebDistribution.DomainName}"

@@ -1,0 +1,62 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  EventBridge Schedule atomic demo — a managed schedule triggers one Lambda
+  function. This is the same trigger pattern used by the main project's
+  SyncErpFunction.
+
+Parameters:
+  ScheduleExpression:
+    Type: String
+    Default: "rate(1 minute)"
+    Description: EventBridge schedule expression. Use a short interval for demo only.
+  LogRetentionDays:
+    Type: Number
+    Default: 1
+    Description: CloudWatch Logs retention for this demo function.
+
+Resources:
+  ScheduledJobFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-scheduled-job"
+      CodeUri: .
+      Handler: src/handler.handler
+      Runtime: nodejs20.x
+      Architectures:
+        - arm64
+      MemorySize: 128
+      Timeout: 10
+      Events:
+        EveryMinute:
+          Type: Schedule
+          Properties:
+            Schedule: !Ref ScheduleExpression
+            Description: EventBridge managed schedule that invokes the demo Lambda.
+            Enabled: true
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: false
+        Target: es2022
+        Format: esm
+        OutExtension:
+          - .js=.mjs
+        EntryPoints:
+          - src/handler.ts
+        Banner:
+          - js=import { createRequire } from 'module'; const require = createRequire(import.meta.url);
+
+  ScheduledJobLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-scheduled-job"
+      RetentionInDays: !Ref LogRetentionDays
+
+Outputs:
+  FunctionName:
+    Description: Lambda function invoked by EventBridge Schedule.
+    Value: !Ref ScheduledJobFunction
+  ScheduleExpression:
+    Description: Active EventBridge schedule expression.
+    Value: !Ref ScheduleExpression

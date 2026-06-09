@@ -1,0 +1,18 @@
+# dependencies
+node_modules/
+
+# build artifacts
+.aws-sam/
+dist/
+*.tsbuildinfo
+
+# local env / credentials — never commit
+.env
+.env.local
+*.pem
+
+# logs
+*.log
+
+# os
+.DS_Store

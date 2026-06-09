@@ -1,0 +1,11 @@
+version = 0.1
+[default.deploy.parameters]
+stack_name = "demo-sqs"
+resolve_s3 = true
+s3_prefix = "demo-sqs"
+region = "us-east-1"
+confirm_changeset = true
+capabilities = "CAPABILITY_IAM"
+disable_rollback = true
+parameter_overrides = "ScheduleExpression=\"rate(1 minute)\" LogRetentionDays=\"1\""
+image_repositories = []

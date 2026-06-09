@@ -1,0 +1,36 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Lambda atomic demo — a single Node.js 20 function, deployed with SAM and
+  invoked directly (no API Gateway). Build with esbuild so the TypeScript
+  source becomes one bundled ESM file.
+
+Resources:
+  SumFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-sum"
+      CodeUri: .
+      Handler: src/handler.handler
+      Runtime: nodejs20.x
+      Architectures:
+        - arm64
+      MemorySize: 128
+      Timeout: 10
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: false
+        Target: es2022
+        Format: esm
+        OutExtension:
+          - .js=.mjs
+        EntryPoints:
+          - src/handler.ts
+        Banner:
+          - js=import { createRequire } from 'module'; const require = createRequire(import.meta.url);
+
+Outputs:
+  FunctionName:
+    Description: Deployed function name — pass this to the invoke script.
+    Value: !Ref SumFunction

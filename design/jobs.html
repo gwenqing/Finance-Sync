@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Campfire 财务同步后台 · 定时任务</title>
+  <link rel="stylesheet" href="assets/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="index.html"><span class="mark">C</span><span><strong>Campfire ERP</strong><span>Finance operations</span></span></a>
+      <nav class="nav"><a href="index.html">总览 <small>01</small></a><a class="active" href="jobs.html">定时任务 <small>02</small></a><a href="invoices.html">发票 <small>03</small></a><a href="logs.html">日志 <small>04</small></a><a href="settings.html">设置 <small>05</small></a></nav>
+      <div class="sidebar-foot"><b>调度策略</b><p>EventBridge 每 4 小时触发；失败后最多重试 2 次。</p></div>
+    </aside>
+    <main class="main">
+      <header class="topbar">
+        <div><div class="crumb">/ automation / scheduled-sync</div><h1>同步任务调度</h1><p class="page-note">展示定时同步、失败重试和手动运行路径；练习模式下任务只读写 seed 数据。</p></div>
+        <div class="top-actions"><button class="btn primary" data-run-job><span class="icon">RUN</span>立即运行全部</button><div class="language-switch" role="group" aria-label="语言切换"><button type="button" class="active" data-lang-option="zh">中</button><button type="button" data-lang-option="en">EN</button></div></div>
+      </header>
+      <section class="grid cols-3">
+        <div class="metric"><span>启用任务</span><strong>4</strong><em>contracts / invoices / vendors / index</em></div>
+        <div class="metric"><span>失败率</span><strong>0.8%</strong><em>过去 7 天</em></div>
+        <div class="metric"><span>平均耗时</span><strong>4.1s</strong><em>Lambda 512MB</em></div>
+      </section>
+      <section class="panel" style="margin-top:14px">
+        <div class="toolbar"><input class="field" data-filter="#jobs-table" placeholder="搜索任务名、cron、说明" /><button class="btn" data-run-job><span class="icon">RETRY</span>重跑失败任务</button></div>
+        <div class="table-wrap">
+          <table id="jobs-table">
+            <thead><tr><th>任务</th><th>触发</th><th>下一次</th><th>最近结果</th><th>耗时</th><th>操作</th></tr></thead>
+            <tbody>
+              <tr data-row><td><div class="row-title">contracts.pull</div><div class="row-note">拉取合同与收入字段</div></td><td class="num">0 */4 * * *</td><td class="num">08:00</td><td><span class="status ok">success</span></td><td class="num">3.8s</td><td><button class="btn" data-run-job>运行</button></td></tr>
+              <tr data-row><td><div class="row-title">invoices.pull</div><div class="row-note">拉取发票、到期日、金额状态</div></td><td class="num">10 */4 * * *</td><td class="num">08:10</td><td><span class="status ok">success</span></td><td class="num">4.5s</td><td><button class="btn" data-run-job>运行</button></td></tr>
+              <tr data-row><td><div class="row-title">vendors.seed</div><div class="row-note">供应商 seed 数据刷新</div></td><td class="num">30 1 * * *</td><td class="num">明日 01:30</td><td><span class="status warn">skipped</span></td><td class="num">0.2s</td><td><button class="btn" data-run-job>运行</button></td></tr>
+              <tr data-row><td><div class="row-title">query-index.refresh</div><div class="row-note">重建发票列表查询索引</div></td><td class="num">20 */4 * * *</td><td class="num">08:20</td><td><span class="status ok">success</span></td><td class="num">1.1s</td><td><button class="btn" data-run-job>运行</button></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script src="assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,91 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  SAM atomic demo — an end-to-end serverless app in ONE template:
+  an HTTP API -> Lambda -> DynamoDB notes store. This is where SAM earns its
+  keep: function, table, routes, IAM, and environment wiring all declared
+  declaratively and deployed with `sam build && sam deploy`.
+
+# Parameters let the same template deploy to multiple environments without edits.
+Parameters:
+  TableNameSuffix:
+    Type: String
+    Default: notes
+    Description: Suffix for the DynamoDB table name (prefixed with the stack name).
+
+# Globals apply to every function so you don't repeat runtime/arch/memory.
+Globals:
+  Function:
+    Runtime: nodejs20.x
+    Architectures:
+      - arm64
+    MemorySize: 128
+    Timeout: 10
+
+Resources:
+  NotesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "${AWS::StackName}-${TableNameSuffix}"
+      BillingMode: PAY_PER_REQUEST # on-demand: no capacity planning, Free-Tier friendly
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+
+  NotesFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-notes"
+      CodeUri: .
+      Handler: src/handler.handler
+      Environment:
+        Variables:
+          # SAM injects the real table name — code never hardcodes it.
+          TABLE_NAME: !Ref NotesTable
+      # Least privilege: CRUD on exactly this table, nothing else.
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref NotesTable
+      # Events create the HTTP API and routes automatically.
+      Events:
+        CreateNote:
+          Type: HttpApi
+          Properties:
+            Path: /notes
+            Method: POST
+        ListNotes:
+          Type: HttpApi
+          Properties:
+            Path: /notes
+            Method: GET
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: false
+        Target: es2022
+        Format: esm
+        OutExtension:
+          - .js=.mjs
+        EntryPoints:
+          - src/handler.ts
+        External:
+          # The nodejs20.x runtime already ships the AWS SDK v3 — don't bundle it.
+          - "@aws-sdk/client-dynamodb"
+          - "@aws-sdk/lib-dynamodb"
+        Banner:
+          - js=import { createRequire } from 'module'; const require = createRequire(import.meta.url);
+
+Outputs:
+  ApiBaseUrl:
+    Description: Base URL of the HTTP API — append /notes.
+    Value: !Sub "https://${ServerlessHttpApi}.execute-api.${AWS::Region}.amazonaws.com"
+  TableName:
+    Description: The DynamoDB table backing the notes store.
+    Value: !Ref NotesTable

@@ -1,0 +1,36 @@
+{
+  "name": "campfire-finance",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Campfire ERP 财务数据查询服务（按 supplier_id 查发票）+ ERP 增量同步骨架",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "aws:init": "bash scripts/aws-init.sh",
+    "build": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "seed": "tsx scripts/seed.ts",
+    "sync:local": "tsx scripts/sync-local.ts",
+    "sync:local:watch": "tsx scripts/sync-local.ts --watch"
+  },
+  "dependencies": {
+    "@aws-sdk/client-cloudwatch-logs": "^3.1064.0",
+    "@aws-sdk/client-dynamodb": "^3.658.0",
+    "@aws-sdk/client-s3": "^3.1064.0",
+    "@aws-sdk/client-sqs": "^3.1064.0",
+    "@aws-sdk/client-ssm": "^3.658.0",
+    "@aws-sdk/lib-dynamodb": "^3.658.0",
+    "@aws-sdk/s3-request-presigner": "^3.1064.0"
+  },
+  "devDependencies": {
+    "@types/aws-lambda": "^8.10.145",
+    "@types/node": "^20.16.0",
+    "aws-sdk-client-mock": "^4.1.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0"
+  }
+}

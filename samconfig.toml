@@ -1,0 +1,22 @@
+# SAM CLI 部署配置 —— 让 `sam deploy` 免 --guided 一键运行。
+# 只存非敏感配置（stack 名、region、确认开关）；AWS 凭证由 `aws configure` 单独管理，不入此文件。
+version = 0.1
+
+[default.global.parameters]
+stack_name = "campfire-finance"
+
+[default.build.parameters]
+cached = true
+parallel = true
+
+[default.deploy.parameters]
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = true
+resolve_s3 = true
+region = "us-east-1"
+# 默认 CORS 放行本地 Vite dev；部署到生产时用：
+#   sam deploy --parameter-overrides CorsAllowOrigin=https://your-frontend.example
+parameter_overrides = "CorsAllowOrigin=\"http://localhost:5173\""
+
+[default.sync.parameters]
+watch = true
